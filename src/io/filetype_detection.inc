@@ -7,12 +7,12 @@
 ; DETECT_FILE_TYPE
 ; Analyzes FCB filename and extension to determine file type
 ; Input:  FCB contains filename and extension
-; Output: A = file type constant (TYPPT2, TYPPT3, or TYPMYM)
+; Output: A = file type constant (TYPPT2, TYPPT3, TYPMYM, or TYPVGM)
 ;         FILTYP variable updated with detected type
 ; Uses:   A, C
 ;-------------------------------------------------------------------------------
 DETECT_FILE_TYPE:
-	; Check sound filename (must be *.PT2, *.PT3, or *.MYM)
+	; Check sound filename (must be *.PT2, *.PT3, *.MYM, or *.VGM)
 	LD	A,(FCB+1)		; Get first char of filename
 	CP	' '			; Compare to blank
 	JP	Z,ERRCMD		; If so, missing filename
@@ -29,7 +29,7 @@ DETECT_FILE_TYPE:
 	JR	_SETTYPE
 HASEXT	LD	A,(FCB+9)		; Extension char 1
 	CP	'P'			; Check for 'P'
-	JP	NZ,CHKMYM		; If not, check for MYM extension
+	JR	NZ,CHKMYM		; If not, check for MYM extension
 	LD	A,(FCB+10)		; Extension char 2
 	CP	'T'			; Check for 'T'
 	JP	NZ,ERRNAM		; If not, bad file extension
@@ -43,7 +43,7 @@ HASEXT	LD	A,(FCB+9)		; Extension char 1
 	JP	ERRNAM			; Anything else is a bad file extension
 CHKMYM	LD	A,(FCB+9)		; Extension char 1
 	CP	'M'			; Check for 'M'
-	JP	NZ,CHKVGM		; If not, check for VGM extension
+	JR	NZ,CHKVGM		; If not, check for VGM extension
 	LD	A,(FCB+10)		; Extension char 2
 	CP	'Y'			; Check for 'Y'
 	JP	NZ,ERRNAM		; If not, bad file extension
@@ -54,10 +54,10 @@ CHKMYM	LD	A,(FCB+9)		; Extension char 1
 	JP	ERRNAM			; Anything else is a bad file extension
 CHKVGM	LD	A,(FCB+9)		; Extension char 1
 	CP	'V'			; Check for 'V'
-	JP	NZ,ERRNAM		; If not, bad file extension
+	JR	NZ,ERRNAM		; If not, bad file extension
 	LD	A,(FCB+10)		; Extension char 2
 	CP	'G'			; Check for 'G'
-	JP	NZ,ERRNAM		; If not, bad file extension
+	JR	NZ,ERRNAM		; If not, bad file extension
 	LD	A,(FCB+11)		; Extension char 3
 	LD	C,TYPVGM		; Assume VGM file type
 	CP	'M'			; Check for 'M'
