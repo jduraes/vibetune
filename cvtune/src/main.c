@@ -24,11 +24,11 @@ static void exit_player(unsigned char show_msg)
     cpm_init_default_dma();
 }
 
-static unsigned char prepare_file(const char *filename)
+static unsigned char prepare_file(char *filename)
 {
     unsigned char err;
 
-    err = classify_filename(filename, &g_engine);
+    err = load_resolve_filename(filename, &g_engine);
     if (err) {
         return err;
     }
@@ -45,7 +45,15 @@ static unsigned char prepare_file(const char *filename)
     return load_validate_structure(g_engine);
 }
 
-static unsigned char start_playback(const char *filename)
+static void init_engine_runtime(void)
+{
+    engine_detect_hw();
+    engine_probe_timer();
+    engine_init_qdly();
+    ui_print_timing_mode();
+}
+
+static unsigned char start_playback(char *filename)
 {
     unsigned char err;
 
@@ -56,6 +64,8 @@ static unsigned char start_playback(const char *filename)
     if (err) {
         return err;
     }
+
+    init_engine_runtime();
 
     engine_heap_clear();
     err = load_music_file();
@@ -146,8 +156,10 @@ static void print_deferred_status(void)
 
 static unsigned char reload_current_track(void)
 {
-    const char *name = sh_get8(OFF_TRACK_COUNT) ? playlist_current_name() : g_play_file;
-    return start_playback(name);
+    if (sh_get8(OFF_TRACK_COUNT)) {
+        return start_playback((char *)playlist_current_name());
+    }
+    return start_playback(g_play_file);
 }
 
 static void playback_loop(void)
@@ -225,12 +237,7 @@ int main(void)
         return 0;
     }
     cli_apply_shared(&g_cli);
-
     vtunecfg_load();
-    engine_detect_hw();
-    engine_probe_timer();
-    engine_init_qdly();
-    ui_print_timing_mode();
 
     if (g_cli.run_mode == RUNMODE_LIST) {
         cpm_print("Scanning directory...");
@@ -243,7 +250,7 @@ int main(void)
             return 0;
         }
         playlist_print();
-        err = start_playback(playlist_current_name());
+        err = start_playback((char *)playlist_current_name());
         if (err) {
             ui_print_error(err);
             return 0;

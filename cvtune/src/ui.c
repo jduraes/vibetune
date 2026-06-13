@@ -14,7 +14,7 @@ static void print_hex_byte(unsigned char v)
 void ui_banner(void)
 {
     cpm_crlf();
-    cpm_print("cvtune Player for RomWBW v");
+    cpm_print("CVibeTune Player for RomWBW v");
     cpm_print(VT_VERSION);
     cpm_print(", ");
     cpm_print(VT_BUILD_DATE);
@@ -118,10 +118,11 @@ void ui_print_mym_hint(void)
 
 void ui_print_timing_mode(void)
 {
-    if (sh_get8(OFF_DELAYMD)) {
-        cpm_print("Timing: delay mode");
-    } else {
+    /* Match vtune.com: WMOD=0 -> delay path, WMOD!=0 -> HBIOS timer path. */
+    if (sh_get8(OFF_WMOD)) {
         cpm_print("Timing: timer mode");
+    } else {
+        cpm_print("Timing: delay mode");
     }
     cpm_crlf();
 }
@@ -136,12 +137,12 @@ void ui_print_error(unsigned char err)
 {
     switch (err) {
     case ERR_NO_ARG:
-        cpm_print("Usage: CVTUNE [switches] file[.pt3|.pt2|.mym]  switches: -delay -msx -rc -coleco -eb -list");
+        cpm_print("Usage: CVibeTune [switches] file[.pt3|.pt2|.mym]  switches: -delay -msx -rc -coleco -eb -list");
         break;
     case ERR_TOO_MANY_ARGS:
         cpm_print("Error: multiple arguments are not supported.");
         cpm_crlf();
-        cpm_print("Usage: CVTUNE [switches] file[.pt3|.pt2|.mym]  switches: -delay -msx -rc -coleco -eb -list");
+        cpm_print("Usage: CVibeTune [switches] file[.pt3|.pt2|.mym]  switches: -delay -msx -rc -coleco -eb -list");
         break;
     case ERR_UNSUPPORTED_FORMAT:
         cpm_print("Error: unsupported extension (supported: .pt2, .pt3, .mym).");

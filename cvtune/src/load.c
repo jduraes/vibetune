@@ -1,10 +1,62 @@
 #include "load.h"
+#include "classify.h"
 #include "cpm.h"
 #include "memmap.h"
 #include "shared.h"
+#include <string.h>
 
 #define FCB ((volatile unsigned char *)FCB_WORK_ADDR)
 #define DMA ((volatile unsigned char *)DMA_BUFFER_ADDR)
+
+static unsigned char fcb_exists(void)
+{
+    unsigned char r;
+
+    r = cpm_bdos(0x0F, FCB_WORK_ADDR);
+    if (r == 0xFF) {
+        return 0;
+    }
+    cpm_bdos(0x10, FCB_WORK_ADDR);
+    return 1;
+}
+
+unsigned char load_resolve_filename(char *name, unsigned char *engine_out)
+{
+    const char *dot;
+    unsigned char nlen;
+    unsigned char i;
+    static const char *exts[3] = { "PT3", "PT2", "MYM" };
+
+    dot = strchr(name, '.');
+    if (dot) {
+        return classify_filename(name, engine_out);
+    }
+
+    nlen = (unsigned char)strlen(name);
+    if (!nlen || nlen > 60) {
+        return ERR_INVALID_FILENAME;
+    }
+
+    for (i = 0; i < 3; i++) {
+        name[nlen] = '.';
+        name[nlen + 1] = exts[i][0];
+        name[nlen + 2] = exts[i][1];
+        name[nlen + 3] = exts[i][2];
+        name[nlen + 4] = 0;
+
+        if (load_build_fcb(name) != ERR_OK) {
+            name[nlen] = 0;
+            return ERR_INVALID_FILENAME;
+        }
+        if (fcb_exists()) {
+            *engine_out = (i == 2) ? ENGINE_MYM : ENGINE_PTX;
+            return ERR_OK;
+        }
+        name[nlen] = 0;
+    }
+
+    return ERR_FILE_NOT_FOUND;
+}
 
 static unsigned char to_upper(unsigned char c)
 {
