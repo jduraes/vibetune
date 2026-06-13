@@ -224,6 +224,7 @@ int main(void)
     unsigned char count;
 
     engine_heap_init();
+    shared_init();
     sh_set8(OFF_LOOP_MODE, LOOP_NONE);
     sh_set8(OFF_PLAY_STATE, PLAY_STOPPED);
     sh_set8(OFF_PSG_TOUCHED, 0);

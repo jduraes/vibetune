@@ -7,7 +7,7 @@ INCLUDES := -Iinclude
 CFLAGS   := -mz80 -c --std-sdcc99 $(INCLUDES)
 LDFLAGS  := -mz80 --no-std-crt0 --code-loc 0x0100 --data-loc 0x4100
 RELS     := src/classify.rel src/cli.rel src/cpm.rel src/engine.rel src/load.rel \
-            src/main.rel src/playlist.rel src/ui.rel src/vtunecfg.rel
+            src/main.rel src/playlist.rel src/shared.rel src/ui.rel src/vtunecfg.rel
 DEST     := $(ROOT)/cvtune.com
 ENGINE_OFF := 6F00
 
@@ -32,7 +32,7 @@ src/%.rel: src/%.c
 
 obj/cvtune.ihx: $(RELS) asm/crt0.rel asm/engine_asm.rel asm/cpm_asm.rel $(ROOT)/cvtune/asm/engine.bin
 	cd src && $(SDCC)/sdcc $(LDFLAGS) -o ../obj/cvtune.ihx ../asm/crt0.rel ../asm/engine_asm.rel ../asm/cpm_asm.rel \
-	  classify.rel cli.rel cpm.rel engine.rel load.rel main.rel playlist.rel ui.rel vtunecfg.rel
+	  classify.rel cli.rel cpm.rel engine.rel load.rel main.rel playlist.rel shared.rel ui.rel vtunecfg.rel
 
 $(DEST): obj/cvtune.ihx $(ROOT)/cvtune/asm/engine.bin
 	cd obj && $(SDCC)/packihx cvtune.ihx > cvtune.bin

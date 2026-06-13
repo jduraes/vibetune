@@ -28,7 +28,7 @@ for %%F in (*.c) do sdcc -mz80 -c --std-sdcc99 %INCLUDES% %%F || exit /b 1
 
 echo [4/6] SDCC link ...
 sdcc -mz80 --no-std-crt0 --code-loc 0x0100 --data-loc 0x4100 -o ..\obj\cvtune.ihx ^
-  ..\asm\crt0.rel ..\asm\engine_asm.rel ..\asm\cpm_asm.rel classify.rel cli.rel cpm.rel engine.rel load.rel main.rel playlist.rel ui.rel vtunecfg.rel || exit /b 1
+  ..\asm\crt0.rel ..\asm\engine_asm.rel ..\asm\cpm_asm.rel classify.rel cli.rel cpm.rel engine.rel load.rel main.rel playlist.rel shared.rel ui.rel vtunecfg.rel || exit /b 1
 
 cd /d "%ROOT%cvtune\obj"
 echo [5/6] IHX to COM ...

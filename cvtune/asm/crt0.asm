@@ -11,7 +11,7 @@
 	.area _CODE
 	.globl start
 start::
-	ld	sp, #0xE000
+	; CP/M sets SP before transfer; do not override it.
 	call	gsinit
 	call	_main
 	ld	c, #0

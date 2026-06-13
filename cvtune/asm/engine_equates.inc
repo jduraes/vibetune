@@ -1,6 +1,7 @@
 ; Runtime RAM layout (equates only — not emitted into engine.bin).
 PTX_PATCHSZ	.EQU	52
 TS_VTNT_SIZ	.EQU	432
+ENGINE_BASE	.EQU	$7000
 
 SHARED_BASE	.EQU	$5000
 MUSIC_BUF	.EQU	$9000

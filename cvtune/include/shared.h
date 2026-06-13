@@ -11,4 +11,6 @@
 #define sh_set16(off, v) (SH16(off) = (v))
 #define sh_get16(off)    (SH16(off))
 
+void shared_init(void);
+
 #endif

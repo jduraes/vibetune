@@ -35,9 +35,9 @@ Produces `cvtune.com` and copies to `..\RomWBW\Binary\Apps\` when that folder ex
 | C data        | 0x4100+   | SDCC         |
 | Shared state  | 0x5000    | C + engine   |
 | Bulba/FCB     | 0x6000    | engine equates |
-| Engine code   | 0x7000    | TASM blob    |
+| Engine code   | 0x7000    | TASM blob (must not be cleared by HEAP_CLEAR) |
 | Music buffer  | 0x9000    | BDOS load    |
-| Stack         | 0xE000    | crt0         |
+| Stack         | (CP/M)    | leave SP as BDOS set it |
 
 Jump-table entry points are at `ENGINE_BASE + offset` (see `cvtune/include/memmap.h`).
 

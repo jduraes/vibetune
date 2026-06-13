@@ -243,10 +243,11 @@ PTX_TS_NEXT:
 	RET
 
 HEAP_CLEAR:
+	; Clear player RAM only — stop below ENGINE_BASE (engine .com image lives there).
 	LD	HL, VARS
 	XOR	A
 	LD	(HL), A
 	LD	DE, VARS + 1
-	LD	BC, MUSIC_BUF - VARS - 1
+	LD	BC, ENGINE_BASE - VARS - 1
 	LDIR
 	RET
