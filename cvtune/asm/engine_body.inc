@@ -1,0 +1,1140 @@
+; Engine body extracted from vibetune.asm (no MAIN_LOOP, no LOAD)
+
+; --- 1450-1517 ---
+ENGINE_INIT:
+	LD	A, (FILE_ENGINE)
+	CP	ENGINE_PTX
+	JP	Z, ENGINE_INIT_PTX
+	CP	ENGINE_MYM
+	JP	Z, ENGINE_INIT_MYM
+	LD	A, ERR_INVALID_DATA
+	RET
+
+ENGINE_INIT_PTX:
+	CALL	PTX_MATCH_VORTEX_MUSIC
+	OR	A
+	JP	Z, ENGINE_INIT_PTX_VORTEX
+	CALL	PTX_MATCH_PROTRACKER_MUSIC
+	OR	A
+	JP	Z, ENGINE_INIT_PTX_PROTRACKER
+	LD	A, ERR_INVALID_DATA
+	RET
+
+ENGINE_INIT_PTX_VORTEX:
+	LD	A, PTX_VARIANT_VORTEX
+	LD	(PTX_VARIANT), A
+	JR	ENGINE_INIT_PTX_BULBA
+
+ENGINE_INIT_PTX_PROTRACKER:
+	LD	A, PTX_VARIANT_PROTRACKER
+	LD	(PTX_VARIANT), A
+
+ENGINE_INIT_PTX_BULBA:
+	XOR	A
+	LD	(PTX_DONE), A
+	LD	(TSFLAG), A
+	LD	(TS_DUALHW), A
+	LD	(TS_OFF2), A
+	LD	(TS_OFF2+1), A
+	XOR	A
+	LD	(PTX_STATE_POS), A
+	LD	(PTX_STATE_POS+1), A
+	CALL	BULBA_SYNC_PORTS
+	CALL	PSG_MUTE_DIRECT		; Clean PSG state before engine init
+	CALL	PTX_DETECT_TURBOSOUND
+	OR	A
+	JR	Z, ENGINE_INIT_PTX_SINGLE
+	CALL	TS_PORTS_SETUP
+	LD	A, (TS_DUALHW)
+	OR	A
+	JR	Z, ENGINE_INIT_PTX_SINGLE
+	CALL	TS_INIT
+	XOR	A
+	RET
+
+ENGINE_INIT_PTX_SINGLE:
+	LD	A, BULBA_SETUP_INIT
+	LD	(BULBA_START + 10), A
+	CALL	BULBA_START
+	XOR	A
+	RET
+
+ENGINE_INIT_MYM:
+	LD	A, (DMA_BUFFER+1)
+	LD	(MYM_FRAME_HINT), A
+	; Reset MYM frame pointer to start of MUSIC_BUF
+	LD	HL, MUSIC_BUF
+	LD	(MYM_STATE_PTR), HL
+	XOR	A
+	RET
+
+; Milestone 3: Scan current drive for .PT2/.PT3/.MYM files.
+
+; --- 1850-2537 ---
+PSG_WRITE_REG:
+	PUSH	BC
+	CALL	PSG_IO_SLOW_ENTER
+	LD	A, C			; Save value
+	LD	(PSG_TEMP_VAL), A
+	LD	A, (PSG_REG_PORT)	; Load RSEL port
+	LD	C, A
+	LD	A, B			; Register number
+	LD	B, 0
+	OUT	(C), A			; Write register select
+	LD	A, (PSG_DATA_PORT)	; Load RDAT port
+	LD	C, A
+	LD	A, (PSG_TEMP_VAL)	; Recover value
+	OUT	(C), A			; Write data
+	CALL	PSG_IO_SLOW_EXIT
+	POP	BC
+	RET
+
+
+
+; Write AY register REG with value VAL to optional chip B.
+; Inputs: B = register number (0-13), C = value.
+; Clobbers: AF, D, E.
+PSG_WRITE_REG_B:
+	PUSH	BC
+	CALL	PSG_IO_SLOW_ENTER
+	LD	A, C			; Save value
+	LD	(PSG_TEMP_VAL), A
+	LD	A, (PSG2_REG_PORT)	; Load RSEL port for chip B
+	LD	C, A
+	LD	A, B			; Register number
+	LD	B, 0
+	OUT	(C), A			; Write register select
+	LD	A, (PSG2_DATA_PORT)	; Load RDAT port for chip B
+	LD	C, A
+	LD	A, (PSG_TEMP_VAL)	; Recover value
+	OUT	(C), A			; Write data
+	CALL	PSG_IO_SLOW_EXIT
+	POP	BC
+	RET
+
+; Milestone 8 prep: route register writes through output mode.
+; AUDIO_OUT_AY: write only chip A.
+; AUDIO_OUT_TURBOSOUND: mirror writes to both chips.
+PSG_WRITE_ROUTED:
+	LD	A, 1
+	LD	(PSG_TOUCHED), A
+	LD	A, (AUDIO_OUT_MODE)
+	CP	AUDIO_OUT_TURBOSOUND
+	JR	NZ, PSG_WRITE_ROUTED_A
+	CALL	PSG_WRITE_REG
+	JP	PSG_WRITE_REG_B
+PSG_WRITE_ROUTED_A:
+	JP	PSG_WRITE_REG
+
+; Z180 slow I/O (tune.com SLOWIO/NORMIO). Z180_IO_BASE=$C0 on RCZ180 EB per CFGTBL.
+PSG_IO_SLOW_ENTER:
+	PUSH	AF
+	PUSH	BC
+	LD	A, (Z180_IO_BASE)
+	CP	$FF
+	JR	Z, PSG_IO_ENTER_DONE
+	ADD	A, $32
+	LD	C, A
+	LD	B, 0
+	IN	A, (C)
+	LD	(PSG_IO_DCSAV), A
+	OR	$30
+	OUT	(C), A
+PSG_IO_ENTER_DONE:
+	POP	BC
+	POP	AF
+	RET
+
+PSG_IO_SLOW_EXIT:
+	PUSH	AF
+	PUSH	BC
+	LD	A, (Z180_IO_BASE)
+	CP	$FF
+	JR	Z, PSG_IO_EXIT_DONE
+	ADD	A, $32
+	LD	C, A
+	LD	B, 0
+	LD	A, (PSG_IO_DCSAV)
+	OUT	(C), A
+PSG_IO_EXIT_DONE:
+	POP	BC
+	POP	AF
+	RET
+
+; Bulk-write 14 AY registers from (HL). Matches tune.com ROUT/LOUT for RomWBW.
+; Input: HL = register block (regs 0-13).
+PSG_ROUT_BLOCK:
+	LD	A, 1
+	LD	(PSG_TOUCHED), A
+	DI
+	CALL	PSG_IO_SLOW_ENTER
+	LD	A, (PSG_DATA_PORT)
+	LD	D, A
+	LD	A, (PSG_REG_PORT)
+	LD	E, A
+	LD	B, 13
+	XOR	A
+	LD	C, E
+PSG_ROUT_LOOP:
+	OUT	(C), A
+	LD	C, D
+	OUTI
+	LD	C, E
+	INC	A
+	CP	13
+	JR	NZ, PSG_ROUT_LOOP
+	OUT	(C), A
+	LD	A, (HL)
+	AND	A
+	JP	M, PSG_ROUT_DONE
+	LD	C, D
+	OUT	(C), A
+PSG_ROUT_DONE:
+	CALL	PSG_IO_SLOW_EXIT
+	EI
+	RET
+
+; Mute like tune.com MUTE+ROUT: zero shadow block, flush to hardware.
+PSG_MUTE_ROUT:
+	LD	HL, PSG_MUTE_REGS
+	LD	B, 14
+	XOR	A
+PSG_MUTE_ZERO:
+	LD	(HL), A
+	INC	HL
+	DJNZ	PSG_MUTE_ZERO
+	LD	HL, PSG_MUTE_REGS
+	JP	PSG_ROUT_BLOCK
+
+PSG_MUTE_ALL:
+	LD	A, 1
+	LD	(PSG_TOUCHED), A
+	; tune.com default: direct ROUT mute (zeros + bulk write), not BF_SNDRESET.
+	JP	PSG_MUTE_ROUT
+
+PSG_SILENCE:
+	JP	PSG_MUTE_ALL
+
+; Pause: zero amplitude regs (8-10) + mixer (7=$3F) to ensure 100% note mute.
+PSG_MIXER_OFF:
+	; Zero amplitude channel A (reg 8)
+	LD	B, 8
+	LD	C, 0
+	CALL	PSG_WRITE_ROUTED
+	; Zero amplitude channel B (reg 9)
+	LD	B, 9
+	LD	C, 0
+	CALL	PSG_WRITE_ROUTED
+	; Zero amplitude channel C (reg 10)
+	LD	B, 10
+	LD	C, 0
+	CALL	PSG_WRITE_ROUTED
+	; Mute mixer output (reg 7 = $3F)
+	LD	B, 7
+	LD	C, $3F
+	JP	PSG_WRITE_ROUTED
+
+PSG_MUTE_DIRECT:
+	JP	PSG_MUTE_ALL
+
+; Playback state machine dispatcher.
+; Called once per audio frame (50 Hz, polled in M6 main loop).
+; Checks PLAY_STATE; if PLAYING dispatches to per-engine tick.
+; Returns: nothing. All registers preserved.
+PLAYBACK_TICK:
+	PUSH	AF
+	PUSH	BC
+	PUSH	DE
+	PUSH	HL
+	LD	A, (PLAY_STATE)
+	CP	PLAY_PLAYING
+	JR	NZ, PLAYBACK_TICK_DONE
+	; Dispatch on FILE_ENGINE
+	LD	A, (FILE_ENGINE)
+	CP	ENGINE_PTX
+	JP	Z, PTX_ENGINE_TICK
+	CP	ENGINE_MYM
+	JP	Z, MYM_ENGINE_TICK
+PLAYBACK_TICK_DONE:
+	POP	HL
+	POP	DE
+	POP	BC
+	POP	AF
+	RET
+
+;-------------------------------------------------------------------------------
+; PTx engine — Bulba player (pt3bulba.inc included from engine.asm).
+;-------------------------------------------------------------------------------
+
+#DEFINE PT3SIG0 'P'
+#DEFINE PT3SIG1 'T'
+#DEFINE PT3SIG2 '3'
+#DEFINE PT3SIG3 '!'
+
+PTX_ENGINE_TICK:
+	LD	A, (TSFLAG)
+	OR	A
+	JR	Z, PTX_ENGINE_TICK_SINGLE
+	LD	A, (TS_DUALHW)
+	OR	A
+	JR	Z, PTX_ENGINE_TICK_SINGLE
+	CALL	TS_PLAYQUARK
+	JR	PTX_ENGINE_TICK_AFTER_QUARK
+
+PTX_ENGINE_TICK_SINGLE:
+	CALL	BULBA_START + 5
+
+PTX_ENGINE_TICK_AFTER_QUARK:
+	CALL	PTX_ENGINE_CHECK_END
+	LD	A, 1
+	LD	(PSG_TOUCHED), A
+	JP	PLAYBACK_TICK_DONE
+
+; tune.com PTXLP / PTxPlay.txt: SETUP bit7 or PTX_DONE when module order finishes.
+PTX_ENGINE_CHECK_END:
+	LD	A, (PTX_DONE)
+	OR	A
+	JR	NZ, PTX_ENGINE_STOP
+	LD	A, (BULBA_START + 10)
+	BIT	7, A
+	RET	Z
+PTX_ENGINE_STOP:
+	LD	A, PLAY_STOPPED
+	LD	(PLAY_STATE), A
+	RET
+
+TS_PORTS_SETUP:
+	LD	A, (PSG_REG_PORT)
+	LD	(TS_PORT1_RSEL), A
+	LD	(TS_PORT2_RSEL), A
+	LD	A, (PSG_DATA_PORT)
+	LD	(TS_PORT1_RDAT), A
+	LD	(TS_PORT2_RDAT), A
+	CALL	TS_ASSIGN_DESC1
+	XOR	A
+	LD	(TS_DUALHW), A
+
+	LD	HL, ($FFFC)
+	LD	A, 'W'
+	CP	(HL)
+	RET	NZ
+	INC	HL
+	LD	A, ~'W'
+	CP	(HL)
+	JR	NZ, TS_PORTS_SETUP_PROBE
+
+	LD	C, 1			; Query sound unit 1 (second device)
+	LD	B, BF_SNDQUERY
+	LD	E, BF_SNDQ_DEV
+	RST	08
+	OR	A
+	JR	NZ, TS_PORTS_SETUP_PROBE
+	LD	A, B
+	CP	SND_AY38910
+	JR	NZ, TS_PORTS_SETUP_PROBE
+
+	LD	A, (TS_PORT1_RSEL)
+	CP	D
+	JR	NZ, TS_PORTS_SETUP_DISTINCT
+	LD	A, (TS_PORT1_RDAT)
+	CP	E
+	JR	Z, TS_PORTS_SETUP_PROBE
+
+TS_PORTS_SETUP_DISTINCT:
+	LD	A, D
+	LD	(TS_PORT2_RSEL), A
+	LD	A, E
+	LD	(TS_PORT2_RDAT), A
+	JP	TS_PORTS_SETUP_DUAL_OK
+
+TS_PORTS_SETUP_PROBE:
+	; Tune-style fallback for mixed-card systems: on non-Z180 platforms,
+	; select the alternate standard card without readback probing.
+	LD	A, (HBIOS_PLATFORM_ID)
+	CP	$08			; SCZ180
+	RET	Z
+	CP	$0A			; RCZ180
+	RET	Z
+
+	LD	A, (TS_PORT1_RSEL)
+	CP	$51			; chip1=COLECO?
+	JR	Z, TS_FALLBACK_SET_MSX
+	LD	A, (TS_PORT1_RSEL)
+	CP	$50			; defensive: some variants may report 50h
+	JR	Z, TS_FALLBACK_SET_MSX
+
+TS_FALLBACK_SET_COLECO:
+	; Tune/RomWBW Coleco standard: RSEL=$50, RDAT=$51 ($5150 packed word).
+	LD	A, $50
+	LD	(TS_PORT2_RSEL), A
+	LD	A, $51
+	LD	(TS_PORT2_RDAT), A
+	JP	TS_PORTS_SETUP_DUAL_OK
+
+TS_FALLBACK_SET_MSX:
+	LD	A, $A0
+	LD	(TS_PORT2_RSEL), A
+	LD	A, $A1
+	LD	(TS_PORT2_RDAT), A
+	JP	TS_PORTS_SETUP_DUAL_OK
+
+; Require two distinct data ports before enabling dual-chip playback.
+TS_PORTS_SETUP_DUAL_OK:
+	CALL	TS_ASSIGN_DESC2
+	CALL	TS_VERIFY_DUAL_PORTS
+	RET	NZ
+	LD	A, 1
+	LD	(TS_DUALHW), A
+	RET
+
+TS_ASSIGN_DESC1:
+	LD	A, (TS_PORT1_RSEL)
+	JP	TS_RSEL_TO_DESC1
+
+TS_ASSIGN_DESC2:
+	LD	A, (TS_PORT2_RSEL)
+	JP	TS_RSEL_TO_DESC2
+
+TS_RSEL_TO_DESC1:
+	CALL	TS_RSEL_TO_DESC
+	LD	(TS_DESC1), DE
+	RET
+
+TS_RSEL_TO_DESC2:
+	CALL	TS_RSEL_TO_DESC
+	LD	(TS_DESC2), DE
+	RET
+
+; Map AY register-select port in A to a description string in DE.
+TS_RSEL_TO_DESC:
+	CP	$A0
+	JR	Z, TS_DESC_MSX
+	CP	$50
+	JR	Z, TS_DESC_COLECO
+	CP	$51
+	JR	Z, TS_DESC_COLECO
+	CP	$D8
+	JR	Z, TS_DESC_RC
+	CP	$68
+	JR	Z, TS_DESC_EB
+	LD	DE, TSSTR_UNKNOWN
+	RET
+TS_DESC_MSX:
+	LD	DE, TSSTR_MSX
+	RET
+TS_DESC_COLECO:
+	LD	DE, TSSTR_COLECO
+	RET
+TS_DESC_RC:
+	LD	DE, TSSTR_RC
+	RET
+TS_DESC_EB:
+	LD	DE, TSSTR_EB
+	RET
+
+TS_VERIFY_DUAL_PORTS:
+	LD	A, (TS_PORT1_RDAT)
+	LD	B, A
+	LD	A, (TS_PORT2_RDAT)
+	CP	B
+	JR	NZ, TS_VERIFY_DUAL_OK
+	OR	$FF
+	RET
+TS_VERIFY_DUAL_OK:
+	XOR	A
+	RET
+
+TS_SETPORTS1:
+	LD	A, (TS_PORT1_RSEL)
+	LD	(BULBA_PORTS + 0), A
+	LD	A, (TS_PORT1_RDAT)
+	LD	(BULBA_PORTS + 1), A
+	RET
+
+TS_SETPORTS2:
+	LD	A, (TS_PORT2_RSEL)
+	LD	(BULBA_PORTS + 0), A
+	LD	A, (TS_PORT2_RDAT)
+	LD	(BULBA_PORTS + 1), A
+	RET
+
+TS_INIT:
+	LD	A, (TS_DUALHW)
+	OR	A
+	RET	Z
+	CALL	CTX_SAVE_TMPL
+	CALL	TS_SETPORTS1
+	CALL	TS_LOAD_TMPL
+	LD	A, BULBA_SETUP_INIT
+	LD	(BULBA_START + 10), A
+	LD	HL, MUSIC_BUF
+	CALL	BULBA_START + 3
+	CALL	TS_SAVE_CTX1
+
+	CALL	TS_SETPORTS2
+	CALL	TS_LOAD_TMPL
+	LD	A, BULBA_SETUP_INIT
+	LD	(BULBA_START + 10), A
+	LD	HL, MUSIC_BUF
+	LD	DE, (TS_OFF2)
+	ADD	HL, DE
+	CALL	BULBA_START + 3
+	CALL	TS_SAVE_CTX2
+	RET
+
+TS_PLAYQUARK:
+	LD	A, (TS_DUALHW)
+	OR	A
+	RET	Z
+	CALL	TS_LOAD_CTX1
+	CALL	TS_SETPORTS1
+	CALL	BULBA_START + 5
+	CALL	TS_SAVE_CTX1
+	CALL	PTX_ENGINE_CHECK_END
+	LD	A, (PLAY_STATE)
+	CP	PLAY_STOPPED
+	RET	Z
+	CALL	TS_LOAD_CTX2
+	CALL	TS_SETPORTS2
+	CALL	BULBA_START + 5
+	CALL	TS_SAVE_CTX2
+	CALL	PTX_ENGINE_CHECK_END
+	RET
+
+TS_MUTE:
+	LD	A, (TS_DUALHW)
+	OR	A
+	RET	Z
+	CALL	TS_LOAD_CTX1
+	CALL	TS_SETPORTS1
+	CALL	BULBA_START + 8
+	CALL	TS_SAVE_CTX1
+	CALL	TS_LOAD_CTX2
+	CALL	TS_SETPORTS2
+	CALL	BULBA_START + 8
+	CALL	TS_SAVE_CTX2
+	RET
+
+; Hard-mute both TurboSound chips via detected port pairs (not chip-1 globals only).
+TS_MUTE_BOTH_HARDWARE:
+	LD	A, (TS_PORT1_RSEL)
+	LD	(PSG_REG_PORT), A
+	LD	A, (TS_PORT1_RDAT)
+	LD	(PSG_DATA_PORT), A
+	CALL	PSG_MUTE_ROUT
+	LD	A, (TS_PORT2_RSEL)
+	LD	(PSG_REG_PORT), A
+	LD	A, (TS_PORT2_RDAT)
+	LD	(PSG_DATA_PORT), A
+	JP	PSG_MUTE_ROUT
+
+CTX_SAVE_TMPL:
+	LD	HL, TS_CTXTMPL_VARS
+	LD	(CTX_VPTR), HL
+	LD	HL, TS_CTXTMPL_PATCH
+	LD	(CTX_PPTR), HL
+	JP	CTX_SAVE
+
+TS_LOAD_TMPL:
+	LD	HL, TS_CTXTMPL_VARS
+	LD	(CTX_VPTR), HL
+	LD	HL, TS_CTXTMPL_PATCH
+	LD	(CTX_PPTR), HL
+	JP	CTX_LOAD
+
+TS_SAVE_CTX1:
+	LD	HL, TS_CTX1_VARS
+	LD	(CTX_VPTR), HL
+	LD	HL, TS_CTX1_PATCH
+	LD	(CTX_PPTR), HL
+	CALL	CTX_SAVE
+	LD	HL, VT_ + 16
+	LD	DE, TS_CTX1_VTNT
+	LD	BC, TS_VTNT_SIZ
+	LDIR
+	RET
+
+TS_LOAD_CTX1:
+	LD	HL, TS_CTX1_VARS
+	LD	(CTX_VPTR), HL
+	LD	HL, TS_CTX1_PATCH
+	LD	(CTX_PPTR), HL
+	CALL	CTX_LOAD
+	LD	HL, TS_CTX1_VTNT
+	LD	DE, VT_ + 16
+	LD	BC, TS_VTNT_SIZ
+	LDIR
+	RET
+
+TS_SAVE_CTX2:
+	LD	HL, TS_CTX2_VARS
+	LD	(CTX_VPTR), HL
+	LD	HL, TS_CTX2_PATCH
+	LD	(CTX_PPTR), HL
+	CALL	CTX_SAVE
+	LD	HL, VT_ + 16
+	LD	DE, TS_CTX2_VTNT
+	LD	BC, TS_VTNT_SIZ
+	LDIR
+	RET
+
+TS_LOAD_CTX2:
+	LD	HL, TS_CTX2_VARS
+	LD	(CTX_VPTR), HL
+	LD	HL, TS_CTX2_PATCH
+	LD	(CTX_PPTR), HL
+	CALL	CTX_LOAD
+	LD	HL, TS_CTX2_VTNT
+	LD	DE, VT_ + 16
+	LD	BC, TS_VTNT_SIZ
+	LDIR
+	RET
+
+PTX_PATCHTBL:
+	; SETUP (bit7=song ended) intentionally omitted ? host-owned; must not swap per chip.
+	.DW	PTDECOD+1
+	.DB	2
+	.DW	PsCalc
+	.DB	2
+	.DW	PDSP_+1
+	.DB	2
+	.DW	PSP_+1
+	.DB	2
+	.DW	CSP_+1
+	.DB	2
+	.DW	L3
+	.DB	1
+	.DW	M2
+	.DB	1
+	.DW	OrnCP
+	.DB	1
+	.DW	OrnLD
+	.DB	1
+	.DW	SamClc2
+	.DB	1
+	.DW	SamCP
+	.DB	1
+	.DW	SamLD
+	.DB	1
+	.DW	SamCnv
+	.DB	2
+	.DW	PrNote+1
+	.DB	1
+	.DW	PrSlide+1
+	.DB	2
+	.DW	Version
+	.DB	1
+	.DW	LoStep
+	.DB	1
+	.DW	OrnPtrs
+	.DB	2
+	.DW	MDADDR2
+	.DB	2
+	.DW	SamPtrs
+	.DB	2
+	.DW	MDADDR1
+	.DB	2
+	.DW	AdInPtA
+	.DB	2
+	.DW	CrPsPtr
+	.DB	2
+	.DW	LPosPtr
+	.DB	2
+	.DW	PatsPtr
+	.DB	2
+	.DW	MODADDR
+	.DB	2
+	.DW	AdInPtB
+	.DB	2
+	.DW	AdInPtC
+	.DB	2
+	.DW	Delay
+	.DB	1
+	.DW	AddToEn
+	.DB	1
+	.DW	Env_Del
+	.DB	1
+	.DW	ESldAdd
+	.DB	2
+	.DW	$FFFF
+	.DB	0
+
+CTX_SAVE:
+	LD	HL, VARS
+	LD	DE, (CTX_VPTR)
+	LD	BC, PTX_CTXSIZ
+	LDIR
+	LD	IX, PTX_PATCHTBL
+	LD	DE, (CTX_PPTR)
+CTX_SLP:
+	LD	L, (IX+0)
+	LD	H, (IX+1)
+	LD	A, H
+	CP	$FF
+	JR	NZ, CTX_SHAVE
+	LD	A, L
+	CP	$FF
+	RET	Z
+CTX_SHAVE:
+	LD	C, (IX+2)
+	LD	B, 0
+	LDIR
+	LD	BC, 3
+	ADD	IX, BC
+	JR	CTX_SLP
+
+CTX_LOAD:
+	LD	HL, (CTX_VPTR)
+	LD	DE, VARS
+	LD	BC, PTX_CTXSIZ
+	LDIR
+	LD	IX, PTX_PATCHTBL
+	LD	HL, (CTX_PPTR)
+CTX_LLP:
+	LD	E, (IX+0)
+	LD	D, (IX+1)
+	LD	A, D
+	CP	$FF
+	JR	NZ, CTX_LHAVE
+	LD	A, E
+	CP	$FF
+	RET	Z
+CTX_LHAVE:
+	LD	C, (IX+2)
+	LD	B, 0
+	LDIR
+	LD	BC, 3
+	ADD	IX, BC
+	JR	CTX_LLP
+
+;-------------------------------------------------------------------------------
+; Milestone 5: MYM engine tick
+; MYM format: 14 AY register bytes per frame, frames stored interleaved.
+; State: MYM_STATE_PTR (2 bytes) = pointer to current frame in MUSIC_BUF.
+; Each tick: write registers 0-13 from current frame, advance pointer by 14.
+; Stops (silences) when pointer exceeds MUSIC_BUF + MUSIC_SIZE.
+;-------------------------------------------------------------------------------
+#DEFINE MYM_FRAME_SIZE 14
+
+MYM_ENGINE_TICK:
+	; Load current frame pointer
+	LD	HL, (MYM_STATE_PTR)
+	; Check end of data: HL >= MUSIC_BUF + MUSIC_SIZE?
+	LD	DE, (MUSIC_SIZE)
+	LD	BC, MUSIC_BUF
+	; end_ptr = MUSIC_BUF + MUSIC_SIZE
+	LD	A, C
+	ADD	A, E
+	LD	E, A
+	LD	A, B
+	ADC	A, D
+	LD	D, A		; DE = end_ptr
+	; Compare HL >= DE
+	LD	A, H
+	CP	D
+	JR	C, MYM_WRITE_FRAME	; HL < DE: still data
+	JR	NZ, MYM_TICK_STOP	; HL > DE: past end
+	LD	A, L
+	CP	E
+	JR	NC, MYM_TICK_STOP	; HL >= DE: at or past end
+
+MYM_WRITE_FRAME:
+	PUSH	HL
+	CALL	PSG_ROUT_BLOCK
+	POP	HL
+	LD	DE, MYM_FRAME_SIZE
+	ADD	HL, DE
+	LD	(MYM_STATE_PTR), HL
+	JP	PLAYBACK_TICK_DONE
+
+MYM_TICK_STOP:
+	CALL	PSG_SILENCE
+	LD	A, PLAY_STOPPED
+	LD	(PLAY_STATE), A
+	JP	PLAYBACK_TICK_DONE
+
+; Milestone 9: Hardware detection and configuration
+; This routine detects or configures the PSG hardware ports based on:
+; 1. CLI override flags (-msx, -rc, -eb, -coleco)
+; 2. HBIOS platform detection (if available)
+; 3. Probing fallback (write/read register 2 test)
+; 4. Defaults (MSX standard as safe fallback)
+;
+; Stores port configuration in PSG_REG_PORT, PSG_DATA_PORT, PSG2_REG_PORT, PSG2_DATA_PORT.
+; Stores description pointer in HW_CONFIG_DESC.
+; Returns A=0 on success, A!=0 on failure.
+;
+DETECT_HARDWARE_CONFIG:
+	CALL	CHECK_HW_CLI_FLAGS
+	OR	A
+	JR	NZ, DETECT_HW_TRY_HBIOS
+	LD	A, 1
+	LD	(PSG_HW_VALID), A
+	XOR	A
+	RET
+
+DETECT_HW_TRY_HBIOS:
+	CALL	DETECT_HBIOS_PLATFORM
+	OR	A
+	JR	NZ, DETECT_HW_TRY_PROBE
+	JR	DETECT_HW_OK
+
+DETECT_HW_TRY_PROBE:
+	CALL	PROBE_HARDWARE_CONFIG
+	OR	A
+	JR	NZ, DETECT_HW_FALLBACK
+	JR	DETECT_HW_OK
+
+DETECT_HW_OK:
+	LD	A, 1
+	LD	(PSG_HW_VALID), A
+	XOR	A
+	RET
+
+DETECT_HW_FALLBACK:
+
+	CALL	SET_CONFIG_MSX
+	XOR	A
+	LD	(PSG_HW_VALID), A
+	RET
+
+; Apply CLI port override (-msx, -rc, -coleco, -eb). Returns A=0 if applied, A!=0 if auto.
+CHECK_HW_CLI_FLAGS:
+	LD	A, (HW_DETECT_MODE)
+	OR	A
+	JR	Z, CHECK_HW_CLI_NONE
+	CP	HW_MODE_MSX
+	JR	Z, CHECK_HW_CLI_MSX
+	CP	HW_MODE_RC
+	JR	Z, CHECK_HW_CLI_RC
+	CP	HW_MODE_COLECO
+	JR	Z, CHECK_HW_CLI_COLECO
+	CP	HW_MODE_EB
+	JR	Z, CHECK_HW_CLI_EB
+CHECK_HW_CLI_NONE:
+	LD	A, 1
+	RET
+CHECK_HW_CLI_MSX:
+	CALL	SET_CONFIG_MSX
+	JR	CHECK_HW_CLI_DONE
+CHECK_HW_CLI_RC:
+	CALL	SET_CONFIG_RC
+	JR	CHECK_HW_CLI_DONE
+CHECK_HW_CLI_COLECO:
+	CALL	SET_CONFIG_COLECO
+	JR	CHECK_HW_CLI_DONE
+CHECK_HW_CLI_EB:
+	CALL	SET_CONFIG_EB_Z180
+CHECK_HW_CLI_DONE:
+	XOR	A
+	RET
+
+; Detect RomWBW HBIOS and query the primary AY device ports.
+; Returns A=0 on success, A!=0 on failure.
+DETECT_HBIOS_PLATFORM:
+	LD	HL, ($FFFC)		; HL := pointer to HBIOS ident
+	LD	A, 'W'
+	CP	(HL)
+	RET	NZ
+	INC	HL
+	LD	A, ~'W'
+	CP	(HL)
+	RET	NZ
+
+	LD	B, BF_SYSVER
+	LD	C, 0
+	RST	08			; L := platform id
+	LD	A, L
+	LD	(HBIOS_PLATFORM_ID), A
+
+	LD	BC, BC_SYSGET_SNDCNT
+	RST	08
+	LD	A, E
+	OR	A
+	RET	NZ			; No sound devices reported
+
+	XOR	A
+	LD	C, A			; Query sound unit 0
+	LD	B, BF_SNDQUERY
+	LD	E, BF_SNDQ_DEV
+	RST	08
+	OR	A
+	RET	NZ
+
+	; D=RSEL, E=RDAT from HBIOS query-dev
+	LD	A, D
+	LD	(PSG_REG_PORT), A
+	LD	A, E
+	LD	(PSG_DATA_PORT), A
+	LD	A, D
+	LD	(PSG2_REG_PORT), A
+	LD	A, E
+	LD	(PSG2_DATA_PORT), A
+	CALL	SET_HW_DESC_FROM_RSEL
+	LD	A, HW_MODE_AUTO
+	LD	(HW_DETECT_MODE), A
+	CALL	APPLY_Z180_FOR_PLATFORM
+	XOR	A
+	RET
+
+; Map HBIOS platform id to Z180 I/O base (tune.com CFGTBL Z180 column).
+APPLY_Z180_FOR_PLATFORM:
+	LD	A, (HBIOS_PLATFORM_ID)
+	LD	HL, HW_Z180_PLT_TBL
+APPLY_Z180_LOOP:
+	CP	(HL)
+	JR	Z, APPLY_Z180_FOUND
+	INC	HL
+	LD	A, (HL)
+	CP	$FF
+	JR	Z, APPLY_Z180_NONE
+	INC	HL
+	LD	A, (HBIOS_PLATFORM_ID)
+	JR	APPLY_Z180_LOOP
+APPLY_Z180_NONE:
+	LD	A, $FF
+	LD	(Z180_IO_BASE), A
+	RET
+APPLY_Z180_FOUND:
+	INC	HL
+	LD	A, (HL)
+	LD	(Z180_IO_BASE), A
+	RET
+
+; Map a known RSEL port to a human-readable hardware description.
+; Input: A=RSEL port. Preserves BC/DE/HL.
+SET_HW_DESC_FROM_RSEL:
+	PUSH	AF
+	CP	$A0
+	JR	Z, SET_HW_DESC_MSX
+	CP	$A1
+	JR	Z, SET_HW_DESC_MSX
+	CP	$D8
+	JR	Z, SET_HW_DESC_RC
+	CP	$68
+	JR	Z, SET_HW_DESC_Z180
+	CP	$51
+	JR	Z, SET_HW_DESC_COLECO
+	LD	HL, HW_DESC_HBIOS
+	JR	SET_HW_DESC_STORE
+SET_HW_DESC_MSX:
+	LD	HL, HW_DESC_MSX
+	JR	SET_HW_DESC_STORE
+SET_HW_DESC_RC:
+	LD	HL, HW_DESC_EB_RC
+	JR	SET_HW_DESC_STORE
+SET_HW_DESC_Z180:
+	LD	HL, HW_DESC_EB_Z180
+	JR	SET_HW_DESC_STORE
+SET_HW_DESC_COLECO:
+	LD	HL, HW_DESC_COLECO
+SET_HW_DESC_STORE:
+	LD	(HW_CONFIG_DESC), HL
+	POP	AF
+	RET
+
+; Probe hardware to determine PSG presence and configuration.
+; Tries common port triples and tests each with a Tune-compatible probe.
+; Returns A=0 on success (config set), A!=0 on failure.
+PROBE_HARDWARE_CONFIG:
+	; Z180 EB ($68/$60/$68) before RC/MSX to avoid false positives on SCZ180
+	LD	B, $68			; RSEL
+	LD	C, $60			; RDAT
+	LD	D, $68			; RIN
+	CALL	PROBE_AY_PORTS
+	OR	A
+	JR	Z, PROBE_HW_SET_Z180
+
+	LD	B, $A0			; MSX RSEL
+	LD	C, $A1			; RDAT
+	LD	D, $A2			; RIN
+	CALL	PROBE_AY_PORTS
+	OR	A
+	JR	Z, PROBE_HW_SET_MSX
+
+	LD	B, $D8			; RC/EB RSEL
+	LD	C, $D0			; RDAT
+	LD	D, $D8			; RIN
+	CALL	PROBE_AY_PORTS
+	OR	A
+	JR	Z, PROBE_HW_SET_RC
+
+	LD	B, $51			; Coleco RSEL
+	LD	C, $50			; RDAT
+	LD	D, $52			; RIN
+	CALL	PROBE_AY_PORTS
+	OR	A
+	JR	Z, PROBE_HW_SET_COLECO
+
+	LD	A, 1
+	RET
+
+PROBE_HW_SET_MSX:
+	CALL	SET_CONFIG_MSX
+	JR	PROBE_SUCCESS
+PROBE_HW_SET_RC:
+	CALL	SET_CONFIG_RC
+	JR	PROBE_SUCCESS
+PROBE_HW_SET_Z180:
+	CALL	SET_CONFIG_EB_Z180
+	JR	PROBE_SUCCESS
+PROBE_HW_SET_COLECO:
+	CALL	SET_CONFIG_COLECO
+	JR	PROBE_SUCCESS
+
+PROBE_SUCCESS:
+	XOR	A
+	RET
+
+; Undo probe side effects on port pair BC (RSEL, RDAT): mixer off, amps down.
+; Do not write tone period registers (0 = max pitch).
+; Input: B=RSEL, C=RDAT.
+PROBE_AY_QUIET:
+	PUSH	AF
+	PUSH	BC
+	PUSH	DE
+	LD	A, B
+	LD	E, A			; E = RSEL (preserve for slow-IO exit)
+	LD	A, C
+	LD	D, A			; D = RDAT
+	LD	A, E
+	CP	$68
+	JR	Z, PROBE_AY_QUIET_SLOW
+	CP	$D8
+	JR	Z, PROBE_AY_QUIET_SLOW
+	JR	PROBE_AY_QUIET_IO
+PROBE_AY_QUIET_SLOW:
+	CALL	PSG_IO_SLOW_ENTER
+PROBE_AY_QUIET_IO:
+	LD	B, 0
+	LD	C, E
+	LD	A, 7
+	OUT	(C), A
+	LD	C, D
+	LD	A, $3F
+	OUT	(C), A
+	LD	C, E
+	LD	A, 8
+	OUT	(C), A
+	LD	C, D
+	LD	A, $00
+	OUT	(C), A
+	LD	C, E
+	LD	A, 9
+	OUT	(C), A
+	LD	C, D
+	LD	A, $00
+	OUT	(C), A
+	LD	C, E
+	LD	A, 10
+	OUT	(C), A
+	LD	C, D
+	LD	A, $00
+	OUT	(C), A
+	LD	A, E
+	CP	$68
+	JR	Z, PROBE_AY_QUIET_SLOWX
+	CP	$D8
+	JR	Z, PROBE_AY_QUIET_SLOWX
+	JR	PROBE_AY_QUIET_DONE
+PROBE_AY_QUIET_SLOWX:
+	CALL	PSG_IO_SLOW_EXIT
+PROBE_AY_QUIET_DONE:
+	POP	DE
+	POP	BC
+	POP	AF
+	RET
+
+; Tune-compatible AY probe (write $AA to R2, read back via RIN).
+; Input: B=RSEL, C=RDAT, D=RIN. Returns A=0 if present, A!=0 if not.
+PROBE_AY_PORTS:
+	PUSH	BC
+	DI
+	CALL	PSG_IO_SLOW_ENTER
+	PUSH	DE			; preserve RIN (D)
+	LD	A, B
+	LD	E, A			; E := RSEL
+	LD	A, C
+	LD	D, A			; D := RDAT
+	LD	B, 0
+	LD	C, E
+	LD	A, 2
+	OUT	(C), A
+	LD	C, D
+	LD	A, $AA
+	OUT	(C), A
+	LD	C, E
+	LD	A, 2
+	OUT	(C), A
+	POP	DE			; restore RIN in D
+	LD	C, D
+	IN	A, (C)
+	CP	$AA
+	LD	A, 1
+	JR	NZ, PROBE_AY_DONE
+	XOR	A
+PROBE_AY_DONE:
+	POP	BC
+	CALL	PROBE_AY_QUIET
+	CALL	PSG_IO_SLOW_EXIT
+	EI
+	RET
+
+; Configuration setters: Each sets port registers and description pointer.
+
+SET_CONFIG_MSX:
+	LD	A, $A0
+	LD	(PSG_REG_PORT), A
+	LD	A, $A1
+	LD	(PSG_DATA_PORT), A
+	LD	A, $A2
+	LD	(PSG2_DATA_PORT), A
+	LD	A, $A3
+	LD	(PSG2_REG_PORT), A
+	LD	A, $FF
+	LD	(Z180_IO_BASE), A
+	LD	HL, HW_DESC_MSX
+	LD	(HW_CONFIG_DESC), HL
+	RET
+
+SET_CONFIG_RC:
+	LD	A, $D0
+	LD	(PSG_DATA_PORT), A
+	LD	A, $D8
+	LD	(PSG_REG_PORT), A
+	LD	A, $D0
+	LD	(PSG2_DATA_PORT), A
+	LD	A, $D8
+	LD	(PSG2_REG_PORT), A
+	LD	HL, HW_DESC_EB_RC
+	LD	(HW_CONFIG_DESC), HL
+	RET
+
+SET_CONFIG_EB_Z180:
+	LD	A, $60
+	LD	(PSG_DATA_PORT), A
+	LD	A, $68
+	LD	(PSG_REG_PORT), A
+	LD	A, $60
+	LD	(PSG2_DATA_PORT), A
+	LD	A, $68
+	LD	(PSG2_REG_PORT), A
+	LD	A, $C0
+	LD	(Z180_IO_BASE), A
+	LD	HL, HW_DESC_EB_Z180
+	LD	(HW_CONFIG_DESC), HL
+	RET
+
+SET_CONFIG_COLECO:
+	LD	A, $50
+	LD	(PSG_DATA_PORT), A
+	LD	A, $51
+	LD	(PSG_REG_PORT), A
+	LD	A, $50
+	LD	(PSG2_DATA_PORT), A
+	LD	A, $51
+	LD	(PSG2_REG_PORT), A
+	LD	HL, HW_DESC_COLECO
+	LD	(HW_CONFIG_DESC), HL
+	RET
+

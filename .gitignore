@@ -6,7 +6,22 @@
 *.com
 !vtune.com
 !vtunecfg.com
+!cvtune.com
 *.lst
+*.rel
+*.sym
+*.map
+*.asm
+!cvtune/asm/*.asm
+*.ihx
+*.lk
+*.noi
+cvtune/obj/
+cvtune/hello/*
+!cvtune/hello/hello.c
+!cvtune/hello/Build-hello.cmd
+cvtune/src/*
+!cvtune/src/*.c
 
 # SIMH sync marker
 .simh-sync.stamp
