@@ -2,13 +2,8 @@
     .area _CODE
     .globl _cpm_bdos
 
+; SDCC sdcccall(1): callers jp here with A=func, DE=param.
 _cpm_bdos::
-    pop  bc
-    pop  de
-    pop  af
-    push af
-    push de
-    push bc
     ld   c, a
     call #0x0005
     ret

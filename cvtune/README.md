@@ -21,8 +21,8 @@ Produces `cvtune.com` and copies to `..\RomWBW\Binary\Apps\` when that folder ex
 
 1. `tasm` → `cvtune/asm/engine.bin` (Z80 engine at ORG 0)
 2. `sdcc` → C shell `.rel` objects + `engine_asm.rel` / `cpm_asm.rel`
-3. Link at `--code-loc 0x0100`, `--data-loc 0x4100`
-4. `packihx` / `makebin` → `.com`
+3. Link at `--code-loc 0x0100`, `--data-loc 0x4100` with CP/M `crt0.asm` (`--no-std-crt0`)
+4. `packihx` / `makebin -p -o 256` → `.com` (skip SDCC org-0 reset vectors)
 5. **Splice** `engine.bin` into the image at **0x7000** (file offset `0x6F00`)
 
 > SDCC `.incbin` crashes on this host; the splice step is the supported linkage method.

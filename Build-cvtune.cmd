@@ -18,6 +18,7 @@ tasm -t80 -b -g3 -dWBW cvtune/asm/engine.asm cvtune/asm/engine.bin || exit /b 1
 
 cd /d "%ROOT%cvtune\asm"
 echo [2/6] SDAS asm stubs ...
+sdasz80 -o crt0.rel crt0.asm || exit /b 1
 sdasz80 -o engine_asm.rel engine_asm.asm || exit /b 1
 sdasz80 -o cpm_asm.rel cpm_asm.asm || exit /b 1
 
@@ -26,13 +27,13 @@ echo [3/6] SDCC compile C sources ...
 for %%F in (*.c) do sdcc -mz80 -c --std-sdcc99 %INCLUDES% %%F || exit /b 1
 
 echo [4/6] SDCC link ...
-sdcc -mz80 --code-loc 0x0100 --data-loc 0x4100 -o ..\obj\cvtune.ihx ^
-  ..\asm\engine_asm.rel ..\asm\cpm_asm.rel classify.rel cli.rel cpm.rel engine.rel load.rel main.rel playlist.rel ui.rel vtunecfg.rel || exit /b 1
+sdcc -mz80 --no-std-crt0 --code-loc 0x0100 --data-loc 0x4100 -o ..\obj\cvtune.ihx ^
+  ..\asm\crt0.rel ..\asm\engine_asm.rel ..\asm\cpm_asm.rel classify.rel cli.rel cpm.rel engine.rel load.rel main.rel playlist.rel ui.rel vtunecfg.rel || exit /b 1
 
 cd /d "%ROOT%cvtune\obj"
 echo [5/6] IHX to COM ...
 packihx cvtune.ihx > cvtune.bin
-makebin -s 65536 cvtune.ihx cvtune.com
+makebin -p -o 256 cvtune.ihx cvtune.com
 
 echo [6/6] Splice engine.bin at 0x7000 ...
 powershell -NoProfile -Command ^
