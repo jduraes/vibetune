@@ -60,6 +60,7 @@ unsigned char load_resolve_filename(char *name, unsigned char *engine_out)
 
 static unsigned char to_upper(unsigned char c)
 {
+    c &= 0x7F;
     if (c >= 'a' && c <= 'z') {
         return (unsigned char)(c - 32);
     }
@@ -227,8 +228,10 @@ unsigned char load_music_file(void)
 
     while (1) {
         unsigned int next = size + 128;
-        unsigned char page = (unsigned char)(MUSIC_BUF_ADDR / 256 + (next / 256));
-        if (page > heap_end) {
+        unsigned char end_page = (unsigned char)((MUSIC_BUF_ADDR + next) >> 8);
+
+        /* Match vtune LOAD_MUSIC_FILE: reject when next block reaches HEAPENDB page. */
+        if (end_page >= heap_end) {
             cpm_bdos(0x10, FCB_WORK_ADDR);
             cpm_init_default_dma();
             return ERR_FILE_READ;

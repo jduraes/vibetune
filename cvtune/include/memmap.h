@@ -4,9 +4,11 @@
 
 #define COM_BASE        0x0100
 #define ENGINE_BASE     0x7000
+/* engine.bin padded to 128-byte boundary (update if blob grows past 6272 bytes) */
+#define ENGINE_PAD      0x1880
 #define SHARED_BASE     0x5000
 #define BULBA_VARS      0x6000
-#define MUSIC_BUF_ADDR  0x9000
+#define MUSIC_BUF_ADDR  (ENGINE_BASE + ENGINE_PAD)
 #define STACK_TOP       0xE000
 
 #define FCB_WORK_ADDR   (BULBA_VARS + 56)

@@ -65,8 +65,7 @@ static unsigned char start_playback(char *filename)
         return err;
     }
 
-    init_engine_runtime();
-
+    engine_heap_init();
     engine_heap_clear();
     err = load_music_file();
     if (err) {
@@ -223,8 +222,8 @@ int main(void)
     unsigned char err;
     unsigned char count;
 
-    engine_heap_init();
     shared_init();
+    engine_heap_init();
     sh_set8(OFF_LOOP_MODE, LOOP_NONE);
     sh_set8(OFF_PLAY_STATE, PLAY_STOPPED);
     sh_set8(OFF_PSG_TOUCHED, 0);
@@ -234,10 +233,13 @@ int main(void)
 
     err = cli_parse(&g_cli);
     if (err) {
+        cpm_crlf();
+        cpm_init_default_dma();
         ui_print_error(err);
         return 0;
     }
     cli_apply_shared(&g_cli);
+    init_engine_runtime();
     vtunecfg_load();
 
     if (g_cli.run_mode == RUNMODE_LIST) {
@@ -253,6 +255,7 @@ int main(void)
         playlist_print();
         err = start_playback((char *)playlist_current_name());
         if (err) {
+            cpm_init_default_dma();
             ui_print_error(err);
             return 0;
         }
@@ -263,6 +266,7 @@ int main(void)
 
     err = start_playback(g_cli.filename);
     if (err) {
+        cpm_init_default_dma();
         ui_print_error(err);
         return 0;
     }

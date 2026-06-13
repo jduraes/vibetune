@@ -9,5 +9,6 @@ void cpm_print(const char *s);
 void cpm_crlf(void);
 unsigned char cpm_const(void);
 void cpm_flush_keys(void);
+void cpm_hbios_probe_timer(void);
 
 #endif

@@ -1,5 +1,7 @@
 # cvtune — hybrid C shell + Z80 engine
 
+> **ARCHIVED 13-Jun-2026.** Playback not verified on SC126. Use **`vtune.com` on `master`**. See [`ARCHIVE.md`](ARCHIVE.md).
+
 `cvtune.com` is a CP/M player for RomWBW / ZPM3 (RC2014): **SDCC C shell** (CLI, load, UI, playlist, config) plus an **unchanged TASM engine blob** (Bulba PT3, WAITQ tempo, PSG/HBIOS I/O, TurboSound, MYM).
 
 ## Build (Windows)
@@ -36,8 +38,8 @@ Produces `cvtune.com` and copies to `..\RomWBW\Binary\Apps\` when that folder ex
 | Shared state  | 0x5000    | C + engine   |
 | Bulba/FCB     | 0x6000    | engine equates |
 | Engine code   | 0x7000    | TASM blob (must not be cleared by HEAP_CLEAR) |
-| Music buffer  | 0x9000    | BDOS load    |
-| Stack         | (CP/M)    | leave SP as BDOS set it |
+| Music buffer  | 0x8880    | `ENGINE_BASE + 0x1880` (BDOS load) |
+| Stack         | `(0006h)` | `LD SP,(0006h)` in `crt0.asm` (CP/M TPA top) |
 
 Jump-table entry points are at `ENGINE_BASE + offset` (see `cvtune/include/memmap.h`).
 

@@ -11,7 +11,9 @@
 	.area _CODE
 	.globl start
 start::
-	; CP/M sets SP before transfer; do not override it.
+	; SDCC needs a generous stack; CP/M passes TPA top at $0006.
+	ld	hl, (#0x0006)
+	ld	sp, hl
 	call	gsinit
 	call	_main
 	ld	c, #0
