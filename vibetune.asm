@@ -777,7 +777,10 @@ PARSE_CLR_ARG_BUF:
 	CP	RUNMODE_CREDITS
 	JR	Z, PARSE_CL_DONE
 	CALL	COPY_FCB_TO_ARG
-	LD	A, (ARG_HAVE)
+	; Tail filename wins over the FCB so a switch may follow the file.
+	; PARSE_SWITCH_ONLY stays 0 until a tail filename is accepted; the FCB
+	; name is only kept when the tail has no filename token.
+	XOR	A
 	LD	(PARSE_SWITCH_ONLY), A
 	CALL	PARSE_TOKENS_FOR_FILENAME
 	OR	A
@@ -822,6 +825,8 @@ COPY_FCB_EXT:
 	LD	HL, FCB+9
 	LD	A, (HL)
 	CP	' '
+	JR	Z, COPY_FCB_DONE
+	CP	'-'			; 8-char name: CCP parks "-sw" in the ext field
 	JR	Z, COPY_FCB_DONE
 	LD	A, '.'
 	LD	(DE), A
@@ -886,8 +891,8 @@ GET_CMD_TAIL_DONE:
 	LD	HL, $0081
 	RET
 
-; Walk command tail when FCB is blank or switch-first; take first non-switch token.
-; Returns A = ERR_TOO_MANY_ARGS or ERR_OK (0).
+; First non-switch tail token is the filename (either side of the switches).
+; A second non-switch token is too many. Returns A = ERR_TOO_MANY_ARGS or 0.
 PARSE_TOKENS_FOR_FILENAME:
 	CALL	GET_CMD_TAIL_LEN
 
@@ -952,9 +957,11 @@ PARSE_TOK_QEND:
 PARSE_TOK_DISPATCH:
 	XOR	A
 	LD	(DE), A
-	PUSH	HL			; keep tail position across switch matching
+	PUSH	HL			; tail position
+	PUSH	BC			; B = remaining length; IS_KNOWN clobbers BC
 	LD	HL, ARG_SCRATCH
 	CALL	APPLY_IF_SWITCH
+	POP	BC
 	POP	HL
 	CP	2
 	JP	Z, PARSE_ERR_BAD_SWITCH
@@ -962,14 +969,14 @@ PARSE_TOK_DISPATCH:
 	JR	NZ, PARSE_TOK_SKIP_AFTER
 	LD	A, (PARSE_SWITCH_ONLY)
 	OR	A
-	JR	NZ, PARSE_TOK_SKIP_AFTER
-	LD	A, (ARG_HAVE)
-	OR	A
 	JP	NZ, PARSE_ERR_TOO_MANY
 
 PARSE_TOK_TAKE_FILENAME:
 	LD	A, 1
 	LD	(ARG_HAVE), A
+	LD	(PARSE_SWITCH_ONLY), A
+	PUSH	HL			; keep tail; copy uses HL
+	PUSH	BC
 	LD	HL, ARG_SCRATCH
 	LD	DE, ARG_BUFFER
 
@@ -977,10 +984,15 @@ PARSE_TOK_COPY:
 	LD	A, (HL)
 	LD	(DE), A
 	OR	A
-	RET	Z
+	JR	Z, PARSE_TOK_COPY_DONE
 	INC	HL
 	INC	DE
 	JR	PARSE_TOK_COPY
+
+PARSE_TOK_COPY_DONE:
+	POP	BC
+	POP	HL
+	JP	PARSE_TOK_SKIP
 
 PARSE_TOK_SKIP_AFTER:
 	JP	PARSE_TOK_SKIP
@@ -4959,7 +4971,7 @@ MSG_USAGE:
 #IFDEF MYM
 	.DB	"|.mym"
 #ENDIF
-	.DB	"]", 0
+	.DB	"] [switches]", 0
 MSG_VALID_SW:
 	.DB	"Valid switches: ", 0
 SWITCH_TOKEN_TABLE:

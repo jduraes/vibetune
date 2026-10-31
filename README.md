@@ -101,7 +101,7 @@ each AY register frame onto the 6-channel SAA:
 ## Usage
 
 ```
-VTUNE [switches] file[.pt3|.pt2]
+VTUNE [switches] file[.pt3|.pt2] [switches]
 Valid switches: -help -credits -list -loop -delay -msx -rc -coleco -eb -tsm -saa
 ```
 
