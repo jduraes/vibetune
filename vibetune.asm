@@ -15,9 +15,15 @@
 ; Free Software Foundation, either version 3 of the License, or (at your
 ; option) any later version. See the LICENSE file for the full text.
 ;
+#IFDEF VT_IN_ROMWBW
+#include "../../ver.inc"
+#include "../Tune/cpm.inc"
+#include "../../HBIOS/hbios.inc"
+#ELSE
 #include "../RomWBW/Source/ver.inc"
 #include "../RomWBW/Source/Apps/Tune/cpm.inc"
 #include "../RomWBW/Source/HBIOS/hbios.inc"
+#ENDIF
 #include "vtver.inc"
 
 #DEFINE ERR_OK 0
@@ -30,6 +36,7 @@
 #DEFINE ERR_INVALID_DATA 7
 #DEFINE ERR_ENGINE_INIT 8
 #DEFINE ERR_UNKNOWN_SWITCH 9
+#DEFINE ERR_FILE_EMPTY 10
 
 #DEFINE ENGINE_NONE 0
 #DEFINE ENGINE_PTX 1
@@ -65,6 +72,7 @@
 #DEFINE HW_MODE_RC 2		; Force RC2014 standard ($D8/$D0)
 #DEFINE HW_MODE_EB 3		; Force EB module (platform-dependent)
 #DEFINE HW_MODE_COLECO 4	; Force Coleco ($50/$51)
+#DEFINE HW_MODE_SAA 5		; SAA1099 card ($75/$74, write-only; CFG/CLI only, no probe)
 
 ; Milestone 4: PSG hardware abstraction (AY-3-8910, RomWBW standard ports)
 ; Register select = write register number to PSG_REG_PORT
@@ -101,6 +109,9 @@
 #DEFINE STATUS_PLAYING      5
 #DEFINE STATUS_LOOP_UI      6	; redraw loop status line (ANSI UI)
 #DEFINE STATUS_REDRAW       7	; full UI redraw (R key)
+#DEFINE STATUS_OUT_AY       8	; O: output switched to the AY/YM path
+#DEFINE STATUS_OUT_SAA      9	; O: output switched to the SAA1099
+#DEFINE STATUS_OUT_NONE     10	; O: no alternate output available
 ; Key bindings
 #DEFINE KEY_QUIT   'Q'
 #DEFINE KEY_QUIT_L 'q'
@@ -117,6 +128,7 @@
 #DEFINE KEY_LOOP_L 'l'
 #DEFINE KEY_REDRAW   'R'
 #DEFINE KEY_REDRAW_L 'r'
+#DEFINE KEY_OUTPUT 'O'		; live AY <-> SAA1099 output toggle
 #DEFINE KEY_NAV_UP    'W'
 #DEFINE KEY_NAV_UP_L  'w'
 #DEFINE KEY_NAV_LEFT  'A'
@@ -180,9 +192,7 @@ START:
 	JP	Z, START_UNKNOWN_SWITCH
 	CALL	PRINT_BANNER
 	LD	DE, MSG_ERR_UNSUPPORTED
-	CALL	PRTSTR
-	CALL	CRLF
-	JP	START_EXIT
+	JP	EXIT_ERR
 
 START_AFTER_PARSE_OK:
 	; Help/credits are usage-only: print and exit without probing hardware (avoids pops).
@@ -195,21 +205,19 @@ START_AFTER_PARSE_OK:
 	; Do not probe/query the AY for usage-only or parse errors (avoids pops).
 	CALL	DETECT_DISPLAY_MODE
 	CALL	UI_SETUP		; decide ANSI-list before printing banner/timing
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	JR	NZ, START_NO_PLAIN_BANNER
 	CALL	PRINT_BANNER
 START_NO_PLAIN_BANNER:
 	CALL	DETECT_HARDWARE_CONFIG
-	CALL	PSG_MUTE_DIRECT		; Belt-and-suspenders: zero all PSG regs after probe
+	CALL	PSG_MUTE_ALL		; Belt-and-suspenders: zero all PSG regs after probe
 	CALL	BULBA_SYNC_PORTS
 	; Snapshot Bulba self-mod + zeroed VARS once, before any INIT/PLAY.
 	; TS_INIT must reload this — not a post-play CTX_SAVE (poisoned template).
 	CALL	TS_CAPTURE_PRISTINE
 	CALL	PROBETIMER
 	CALL	INIT_QDLY_BASE
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	JR	NZ, START_NO_PLAIN_TIMING
 	CALL	PRINT_TIMING_MODE
 	CALL	CRLF
@@ -232,31 +240,27 @@ START_VALIDATE_FILE:
 
 START_VALIDATE_ENGINE:
 	; Engine init runs after LOAD_MUSIC_FILE (MUSIC_BUF must be valid).
-	JP	START_OK
+	JP	START_LOAD_AND_PLAY
 
 START_VALIDATE_FILE_ERR:
 	CP	ERR_FILE_NOT_FOUND
 	JP	Z, START_FILE_NOT_FOUND
 	LD	DE, MSG_ERR_FILE_READ
-	CALL	PRTSTR
-	CALL	CRLF
-	JP	START_EXIT
+	JP	EXIT_ERR
 
 START_HELP:
 	CALL	PRINT_BANNER
 	CALL	PRINT_USAGE
 	LD	DE, MSG_HELP_TEXT
 	CALL	PRTSTR
-	CALL	CRLF
-	JP	START_EXIT
+	LD	DE, MSG_PLKEYS
+	JP	EXIT_MSG
 
 ; Attribution lives here only (not on the plain usage screen).
 START_CREDITS:
 	CALL	PRINT_BANNER
 	LD	DE, MSG_CREDITS
-	CALL	PRTSTR
-	CALL	CRLF
-	JP	START_EXIT
+	JP	EXIT_MSG
 
 START_NO_ARG:
 	CALL	PRINT_BANNER
@@ -265,9 +269,9 @@ START_NO_ARG:
 
 START_TOO_MANY:
 	CALL	PRINT_BANNER
+	CALL	PRTERR
 	LD	DE, MSG_ERR_TOO_MANY
-	CALL	PRTSTR
-	CALL	CRLF
+	CALL	PRSTRL
 	CALL	PRINT_USAGE
 	JP	START_EXIT
 
@@ -278,11 +282,8 @@ START_UNKNOWN_SWITCH:
 	LD	DE, ARG_SCRATCH		; bad token left by validator
 	CALL	PRTSTR
 	LD	DE, MSG_ERR_UNKNOWN_SWITCH_SFX
-	CALL	PRTSTR
-	CALL	CRLF
-	LD	DE, MSG_USAGE_SWITCHES
-	CALL	PRTSTR
-	CALL	CRLF
+	CALL	PRSTRL
+	CALL	PRINT_SWITCH_LIST
 	JP	START_EXIT
 
 PRINT_BANNER:
@@ -293,12 +294,26 @@ PRINT_BANNER:
 
 PRINT_USAGE:
 	LD	DE, MSG_USAGE
-	CALL	PRTSTR
-	CALL	CRLF
-	LD	DE, MSG_USAGE_SWITCHES
-	CALL	PRTSTR
-	CALL	CRLF
+	CALL	PRSTRL
+	CALL	PRINT_SWITCH_LIST
 	RET
+
+; Print the shared "Error: " prefix. DE preserved for the message that follows.
+PRTERR:
+	PUSH	DE
+	LD	DE, MSG_ERR_PFX
+	CALL	PRTSTR
+	POP	DE
+	RET
+
+; Error exit: print "Error: " + message at DE + CRLF, then exit to CP/M.
+EXIT_ERR:
+	CALL	PRTERR
+	; fall through to EXIT_MSG
+; Message exit: print string at DE + CRLF, then exit to CP/M.
+EXIT_MSG:
+	CALL	PRSTRL
+	JP	START_EXIT
 
 ; -loop was parsed before the run mode was known; resolve LOOP_MODE now.
 ; Playlist mode loops the playlist, direct-file mode loops the track.
@@ -318,37 +333,29 @@ APPLY_LOOP_REQ_SET:
 START_INVALID_FILENAME:
 	CALL	PRINT_BANNER
 	LD	DE, MSG_ERR_INVALID_FILENAME
-	CALL	PRTSTR
-	CALL	CRLF
-	JP	START_EXIT
+	JP	EXIT_ERR
 
 START_FILE_NOT_FOUND:
 	CALL	PRINT_BANNER
 	LD	DE, MSG_ERR_FILE_NOT_FOUND
-	CALL	PRTSTR
-	CALL	CRLF
-	JP	START_EXIT
+	JP	EXIT_ERR
 
 START_INVALID_DATA:
 	LD	DE, MSG_ERR_INVALID_DATA
-	CALL	PRTSTR
-	CALL	CRLF
-	JP	START_EXIT
+	JP	EXIT_ERR
 
 START_ENGINE_INIT_ERR:
 	LD	DE, MSG_ERR_ENGINE_INIT
-	CALL	PRTSTR
-	CALL	CRLF
-	JP	START_EXIT
+	JP	EXIT_ERR
 
 START_LOAD_FAIL:
+	CP	ERR_FILE_EMPTY
+	JR	Z, START_LOAD_EMPTY
 	LD	DE, MSG_ERR_FILE_READ
-	CALL	PRTSTR
-	CALL	CRLF
-	JP	START_EXIT
-
-START_OK:
-	JP	START_LOAD_AND_PLAY
+	JP	EXIT_ERR
+START_LOAD_EMPTY:
+	LD	DE, MSG_ERR_EMPTY
+	JP	EXIT_ERR
 
 START_LOAD_AND_PLAY:
 	; Explicit filename path: load and start playback directly.
@@ -374,8 +381,7 @@ START_LOAD_ENGINE_OK:
 START_LOAD_SHOW_MODE:
 	CALL	META_SNAPSHOT
 	CALL	UPDATE_AUDIO_MODE_FROM_MUSIC
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	JR	Z, START_LOAD_SHOW_PLAIN
 	CALL	UI_TRACK_STATUS_BLOCK
 	JP	MAIN_LOOP
@@ -385,40 +391,28 @@ START_LOAD_SHOW_PLAIN:
 	CALL	CRLF
 	CALL	PRINT_SONG_META_PLAIN
 	CALL	PRINT_PLAYBACK_HW_CONFIG
-	LD	A, (PLAY_STATE)
-	CP	PLAY_PAUSED
-	JR	Z, START_LOAD_SHOW_PAUSED
-	LD	DE, MSG_STATE_PLAYING
-	JR	START_LOAD_SHOW_STATE
-START_LOAD_SHOW_PAUSED:
-	LD	DE, MSG_STATE_PAUSED
-START_LOAD_SHOW_STATE:
-	CALL	PRTSTR
-	CALL	CRLF
+	CALL	GET_STATE_MSG
+	CALL	PRSTRL
 	JP	MAIN_LOOP
 
 START_SCAN:
-	LD	A, (UI_ACTIVE)		; UI_SETUP already ran after DETECT_DISPLAY_MODE
-	OR	A
+	CALL	UI_ACTIVE_TEST		; UI_SETUP already ran after DETECT_DISPLAY_MODE
 	JR	NZ, START_SCAN_UI
 	LD	DE, MSG_SCANNING
-	CALL	PRTSTR
-	CALL	CRLF
+	CALL	PRSTRL
 	CALL	SCAN_TRACKS
 	LD	DE, MSG_TRACKS_FOUND
 	CALL	PRTSTR
 	LD	A, (TRACK_COUNT)
 	CALL	PRINT_DECIMAL_BYTE
 	CALL	CRLF
-	LD	A, (TRACK_COUNT)
-	OR	A
+	CALL	TRACK_COUNT_TEST
 	JP	Z, START_EXIT
 	CALL	PRINT_TRACK_LIST
 	JR	START_SCAN_CLASSIFY
 START_SCAN_UI:
 	CALL	SCAN_TRACKS
-	LD	A, (TRACK_COUNT)
-	OR	A
+	CALL	TRACK_COUNT_TEST
 	JP	Z, START_EXIT
 	CALL	UI_SHOW_PLAYLIST
 START_SCAN_CLASSIFY:
@@ -432,16 +426,13 @@ START_EXIT:
 	; Silence hardware first (before BDOS / deep call chains).
 	CALL	START_EXIT_SILENCE
 	; Restore CP/M default DMA (0080h) before returning to CCP/BDOS.
-	LD	DE, $0080
-	LD	C, $1A
-	CALL	BDOS
+	CALL	BDOS_DMA_DEFAULT
 START_EXIT_MSG:
 	LD	A, (EXIT_MSG_ON)
 	OR	A
 	JR	Z, START_EXIT_DONE
 	LD	DE, MSG_EXITING
-	CALL	PRTSTR
-	CALL	CRLF
+	CALL	PRSTRL
 START_EXIT_DONE:
 	; Drop keys that arrived during "Done..." / ANSI teardown (fn 6
 	; only — same path as input; never CONST, which fills kbchar).
@@ -456,6 +447,10 @@ START_EXIT_DONE:
 START_EXIT_SILENCE:
 	XOR	A
 	LD	(PSG_TOUCHED), A
+	LD	A, (SAAMD)
+	OR	A
+	JP	NZ, SAA_INIT		; SAA: full reset = silence (all amplitudes 0);
+					; TSMOD_MUTE would write AY sequences into SAA regs
 	LD	A, (TSFLAG)
 	OR	A
 	JR	NZ, START_EXIT_SILENCE_CHK
@@ -475,7 +470,7 @@ START_EXIT_SILENCE_CHK:
 	JP	Z, START_EXIT_SILENCE_MODULE
 START_EXIT_SILENCE_ONE:
 	CALL	RESTORE_PLAY_PSG_PORTS
-	JP	PSG_MUTE_DIRECT
+	JP	PSG_MUTE_ALL
 START_EXIT_SILENCE_MODULE:
 	JP	TSMOD_MUTE
 
@@ -488,8 +483,8 @@ START_EXIT_SILENCE_MODULE:
 ;   byte 4: cols (0 -> default 80)
 ;   byte 5: TS topology (0=auto, 1=dual-card, 2=module;
 ;           absent in old files -> auto)
-;   byte 6: primary AY card (0=auto, 1=MSX, 2=RC, 3=EB, 4=Coleco)
-;   byte 7: second AY card for dual-card (0=none, 1..4)
+;   byte 6: primary AY card (0=auto, 1=MSX, 2=RC, 3=EB, 4=Coleco, 5=SAA1099)
+;   byte 7: second card for dual-card (0=none, 1..4, 5=SAA as O alternate)
 ; Missing file or invalid magic → DISP_MODE stays DISP_PLAIN, cards auto.
 ; CLI (-msx/-rc/-eb/-coleco/-tsm) overrides CFG. No VT100/ANSI probing.
 ; Output: DISP_MODE is valid and stable for all subsequent display calls.
@@ -551,15 +546,18 @@ DETECT_DISP_COLS_OK:
 	JR	NC, DETECT_DISP_CARDS	; out of range — keep auto
 	LD	(TS_TOPOLOGY), A
 DETECT_DISP_CARDS:
-	; Bytes 6-7: AY cards (old files zero-filled → auto / none)
+	; Bytes 6-7: AY cards (old files zero-filled → auto / none).
+	; Byte 6 also accepts 5 = SAA1099; byte 7 accepts 5 too, but only as
+	; the O-toggle alternate output — never as a TS second AY
+	; (AY_CARD_TO_TS2 rejects it, so TS dual-card stays AY-only).
 	LD	A, (DMA_BUFFER+6)
-	CP	5
+	CP	6
 	JR	C, DETECT_DISP_C1_OK
 	XOR	A
 DETECT_DISP_C1_OK:
 	LD	(CFG_AY_CARD1), A
 	LD	A, (DMA_BUFFER+7)
-	CP	5
+	CP	6
 	JR	C, DETECT_DISP_C2_OK
 	XOR	A
 DETECT_DISP_C2_OK:
@@ -633,12 +631,9 @@ PARSE_AND_CLASSIFY:
 	RET	NZ
 	LD	A, (RUN_MODE)
 	CP	RUNMODE_PLAY
-	JR	Z, PARSE_CLASSIFY_FILE
+	JP	Z, CLASSIFY_ARG_EXTENSION
 	XOR	A
 	RET
-
-PARSE_CLASSIFY_FILE:
-	JP	CLASSIFY_ARG_EXTENSION
 
 ; Case-insensitive substring search within bounded haystack (B bytes at HL).
 STRINDEX_UP_LEN:
@@ -662,11 +657,6 @@ STRINDEX_UP_LEN_OK:
 	XOR	A
 	RET
 
-; Substring search in default FCB name+ext ($5D..$67, 11 bytes). Leading switches
-; only (e.g. vtune -delay rl2wof). Interior NUL bytes are skipped, not fatal.
-STRINDEX_FCB:
-	JP	STRINDEX_UP_LEN
-
 ; Z = found if needle appears in bounded CLI tail or default FCB name field.
 ; DE = needle on entry. Uses GET_CMD_TAIL_LEN (does not require HL=$81).
 SCAN_SWITCH_IN_CMD:
@@ -678,74 +668,46 @@ SCAN_SWITCH_IN_CMD:
 	JR	Z, SCAN_SWITCH_FCB
 	CALL	STRINDEX_UP_LEN
 	RET	Z
+; Substring search in default FCB name+ext ($5D..$67, 11 bytes). Leading switches
+; only (e.g. vtune -delay rl2wof). Interior NUL bytes are skipped, not fatal.
 SCAN_SWITCH_FCB:
 	LD	HL, FCB + 1
 	LD	B, 11
-	JP	STRINDEX_FCB
+	JP	STRINDEX_UP_LEN
 
 ; Scan command line for switches (any token order). Primary: $0081 like tune.com.
+; Table-driven: each entry is token ptr, target var ptr, value.
 SCAN_CMDLINE_SWITCHES:
-	LD	DE, MSG_SWITCH_LIST
-	CALL	SCAN_SWITCH_IN_CMD
-	JR	NZ, SCAN_SW_NO_LIST
-	LD	A, RUNMODE_LIST
-	LD	(RUN_MODE), A
-SCAN_SW_NO_LIST:
-	LD	DE, MSG_SWITCH_HELP
-	CALL	SCAN_SWITCH_IN_CMD
-	JR	NZ, SCAN_SW_NO_HELP
-	LD	A, RUNMODE_HELP
-	LD	(RUN_MODE), A
-SCAN_SW_NO_HELP:
-	LD	DE, MSG_SWITCH_CREDITS
-	CALL	SCAN_SWITCH_IN_CMD
-	JR	NZ, SCAN_SW_NO_CREDITS
-	LD	A, RUNMODE_CREDITS
-	LD	(RUN_MODE), A
-SCAN_SW_NO_CREDITS:
-	LD	DE, MSG_SWITCH_LOOP
-	CALL	SCAN_SWITCH_IN_CMD
-	JR	NZ, SCAN_SW_NO_LOOP
-	LD	A, 1
-	LD	(LOOP_REQ), A		; applied once run mode is known
-SCAN_SW_NO_LOOP:
-	LD	DE, MSG_SWITCH_MSX
-	CALL	SCAN_SWITCH_IN_CMD
-	JR	NZ, SCAN_SW_NO_MSX
-	LD	A, HW_MODE_MSX
-	LD	(HW_DETECT_MODE), A
-SCAN_SW_NO_MSX:
-	LD	DE, MSG_SWITCH_RC
-	CALL	SCAN_SWITCH_IN_CMD
-	JR	NZ, SCAN_SW_NO_RC
-	LD	A, HW_MODE_RC
-	LD	(HW_DETECT_MODE), A
-SCAN_SW_NO_RC:
-	LD	DE, MSG_SWITCH_COLECO
-	CALL	SCAN_SWITCH_IN_CMD
-	JR	NZ, SCAN_SW_NO_COLECO
-	LD	A, HW_MODE_COLECO
-	LD	(HW_DETECT_MODE), A
-SCAN_SW_NO_COLECO:
-	LD	DE, MSG_SWITCH_EB
-	CALL	SCAN_SWITCH_IN_CMD
-	JR	NZ, SCAN_SW_NO_EB
-	LD	A, HW_MODE_EB
-	LD	(HW_DETECT_MODE), A
-SCAN_SW_NO_EB:
-	LD	DE, MSG_SWITCH_DELAY
-	CALL	SCAN_SWITCH_IN_CMD
-	JR	NZ, SCAN_SW_NO_DELAY
-	LD	A, 1
-	LD	(DELAYMD), A
-SCAN_SW_NO_DELAY:
-	LD	DE, MSG_SWITCH_TSM
-	CALL	SCAN_SWITCH_IN_CMD
-	JR	NZ, SCAN_SW_DONE
-	LD	A, TS_TOPO_MODULE
-	LD	(TS_TOPOLOGY), A
-SCAN_SW_DONE:
-	RET
+	LD	BC, SCAN_SW_TABLE
+SCAN_SW_LOOP:
+	LD	A, (BC)
+	LD	E, A
+	INC	BC
+	LD	A, (BC)
+	LD	D, A
+	INC	BC
+	LD	A, D
+	OR	E
+	RET	Z			; end of table
+	PUSH	BC
+	CALL	SCAN_SWITCH_IN_CMD	; DE=token; Z if present
+	POP	BC
+	JR	NZ, SCAN_SW_NEXT
+	LD	A, (BC)		; var ptr -> HL
+	LD	L, A
+	INC	BC
+	LD	A, (BC)
+	LD	H, A
+	INC	BC
+	LD	A, (BC)		; value
+	INC	BC
+	LD	(HL), A
+	JR	SCAN_SW_LOOP
+SCAN_SW_NEXT:
+	INC	BC
+	INC	BC
+	INC	BC
+	JR	SCAN_SW_LOOP
 
 ; Z = 1 if A is NUL, CR, or CP/M end-of-line (high bit set on last byte).
 CMD_CHAR_END:
@@ -815,18 +777,14 @@ PARSE_CLR_ARG_BUF:
 	CP	RUNMODE_CREDITS
 	JR	Z, PARSE_CL_DONE
 	CALL	COPY_FCB_TO_ARG
-	LD	A, (ARG_HAVE)
+	; Tail filename wins over the FCB so a switch may follow the file.
+	; PARSE_SWITCH_ONLY stays 0 until a tail filename is accepted; the FCB
+	; name is only kept when the tail has no filename token.
+	XOR	A
 	LD	(PARSE_SWITCH_ONLY), A
 	CALL	PARSE_TOKENS_FOR_FILENAME
 	OR	A
 	RET	NZ
-	LD	A, (RUN_MODE)
-	CP	RUNMODE_LIST
-	JR	Z, PARSE_CL_DONE
-	CP	RUNMODE_HELP
-	JR	Z, PARSE_CL_DONE
-	CP	RUNMODE_CREDITS
-	JR	Z, PARSE_CL_DONE
 	LD	A, (ARG_HAVE)
 	OR	A
 	JP	Z, PARSE_ERR_NO_ARG
@@ -867,6 +825,8 @@ COPY_FCB_EXT:
 	LD	HL, FCB+9
 	LD	A, (HL)
 	CP	' '
+	JR	Z, COPY_FCB_DONE
+	CP	'-'			; 8-char name: CCP parks "-sw" in the ext field
 	JR	Z, COPY_FCB_DONE
 	LD	A, '.'
 	LD	(DE), A
@@ -931,8 +891,8 @@ GET_CMD_TAIL_DONE:
 	LD	HL, $0081
 	RET
 
-; Walk command tail when FCB is blank or switch-first; take first non-switch token.
-; Returns A = ERR_TOO_MANY_ARGS or ERR_OK (0).
+; First non-switch tail token is the filename (either side of the switches).
+; A second non-switch token is too many. Returns A = ERR_TOO_MANY_ARGS or 0.
 PARSE_TOKENS_FOR_FILENAME:
 	CALL	GET_CMD_TAIL_LEN
 
@@ -997,9 +957,11 @@ PARSE_TOK_QEND:
 PARSE_TOK_DISPATCH:
 	XOR	A
 	LD	(DE), A
-	PUSH	HL			; keep tail position across switch matching
+	PUSH	HL			; tail position
+	PUSH	BC			; B = remaining length; IS_KNOWN clobbers BC
 	LD	HL, ARG_SCRATCH
 	CALL	APPLY_IF_SWITCH
+	POP	BC
 	POP	HL
 	CP	2
 	JP	Z, PARSE_ERR_BAD_SWITCH
@@ -1007,14 +969,14 @@ PARSE_TOK_DISPATCH:
 	JR	NZ, PARSE_TOK_SKIP_AFTER
 	LD	A, (PARSE_SWITCH_ONLY)
 	OR	A
-	JR	NZ, PARSE_TOK_SKIP_AFTER
-	LD	A, (ARG_HAVE)
-	OR	A
 	JP	NZ, PARSE_ERR_TOO_MANY
 
 PARSE_TOK_TAKE_FILENAME:
 	LD	A, 1
 	LD	(ARG_HAVE), A
+	LD	(PARSE_SWITCH_ONLY), A
+	PUSH	HL			; keep tail; copy uses HL
+	PUSH	BC
 	LD	HL, ARG_SCRATCH
 	LD	DE, ARG_BUFFER
 
@@ -1022,10 +984,15 @@ PARSE_TOK_COPY:
 	LD	A, (HL)
 	LD	(DE), A
 	OR	A
-	RET	Z
+	JR	Z, PARSE_TOK_COPY_DONE
 	INC	HL
 	INC	DE
 	JR	PARSE_TOK_COPY
+
+PARSE_TOK_COPY_DONE:
+	POP	BC
+	POP	HL
+	JP	PARSE_TOK_SKIP
 
 PARSE_TOK_SKIP_AFTER:
 	JP	PARSE_TOK_SKIP
@@ -1049,38 +1016,45 @@ APPLY_IF_SWITCH_Y:
 
 ; HL = NUL-terminated token. Z (A=0) if it exactly matches a known switch.
 IS_KNOWN_SWITCH_TOKEN:
-	LD	DE, MSG_SWITCH_LIST
+	LD	BC, SWITCH_TOKEN_TABLE
+IS_KNOWN_SW_LOOP:
+	LD	A, (BC)
+	LD	E, A
+	INC	BC
+	LD	A, (BC)
+	LD	D, A
+	INC	BC
+	OR	E
+	JR	Z, IS_KNOWN_SW_NO
+	PUSH	BC
 	CALL	SWITCH_TOKEN_EQ
+	POP	BC
 	RET	Z
-	LD	DE, MSG_SWITCH_HELP
-	CALL	SWITCH_TOKEN_EQ
-	RET	Z
-	LD	DE, MSG_SWITCH_CREDITS
-	CALL	SWITCH_TOKEN_EQ
-	RET	Z
-	LD	DE, MSG_SWITCH_LOOP
-	CALL	SWITCH_TOKEN_EQ
-	RET	Z
-	LD	DE, MSG_SWITCH_MSX
-	CALL	SWITCH_TOKEN_EQ
-	RET	Z
-	LD	DE, MSG_SWITCH_RC
-	CALL	SWITCH_TOKEN_EQ
-	RET	Z
-	LD	DE, MSG_SWITCH_COLECO
-	CALL	SWITCH_TOKEN_EQ
-	RET	Z
-	LD	DE, MSG_SWITCH_EB
-	CALL	SWITCH_TOKEN_EQ
-	RET	Z
-	LD	DE, MSG_SWITCH_DELAY
-	CALL	SWITCH_TOKEN_EQ
-	RET	Z
-	LD	DE, MSG_SWITCH_TSM
-	CALL	SWITCH_TOKEN_EQ
-	RET	Z
+	JR	IS_KNOWN_SW_LOOP
+IS_KNOWN_SW_NO:
 	OR	$FF
 	RET
+
+; Print "Valid switches: " + the table tokens, space-separated, then CRLF.
+PRINT_SWITCH_LIST:
+	LD	DE, MSG_VALID_SW
+	CALL	PRTSTR
+	LD	BC, SWITCH_TOKEN_TABLE
+PRINT_SW_LOOP:
+	LD	A, (BC)
+	LD	E, A
+	INC	BC
+	LD	A, (BC)
+	LD	D, A
+	INC	BC
+	OR	E
+	JP	Z, CRLF
+	PUSH	BC
+	CALL	PRTSTR
+	LD	A, ' '
+	CALL	PRTCHR
+	POP	BC
+	JR	PRINT_SW_LOOP
 
 ; Exact case-insensitive match of token HL to needle DE (both must end together).
 ; Z if equal. Preserves HL. Clobbers AF/BC/DE.
@@ -1214,7 +1188,7 @@ CLASS_SCAN_NEXT:
 CLASS_SCAN_DONE:
 	LD	A, D
 	OR	E
-	JR	Z, CLASS_RESOLVE_MISSING_EXT
+	JR	Z, RESOLVE_MISSING_EXTENSION
 	EX	DE, HL
 	INC	HL
 
@@ -1278,9 +1252,6 @@ CLASS_TRY_MYM:
 CLASS_UNSUPPORTED:
 	LD	A, ERR_UNSUPPORTED_FORMAT
 	RET
-
-CLASS_RESOLVE_MISSING_EXT:
-	JP	RESOLVE_MISSING_EXTENSION
 
 ; Resolve extensionless ARG_BUFFER by probing files in this order:
 ;   .PT3 -> .PT2 -> .MYM
@@ -1411,14 +1382,10 @@ APPEND_EXT_MYM:
 ; Probe FCB_WORK existence by open/close.
 ; Returns A=1 if file exists, A=0 if missing.
 PROBE_FCB_EXISTS:
-	LD	DE, FCB_WORK
-	LD	C, $0F
-	CALL	BDOS
+	CALL	BDOS_FCB_OPEN
 	CP	$FF
 	JR	Z, PROBE_FCB_MISS
-	LD	DE, FCB_WORK
-	LD	C, $10
-	CALL	BDOS
+	CALL	BDOS_FCB_CLOSE
 	LD	A, 1
 	RET
 
@@ -1433,9 +1400,7 @@ VALIDATE_FILE_ACCESS:
 	OR	A
 	RET	NZ
 
-	LD	DE, FCB_WORK
-	LD	C, $0F
-	CALL	BDOS
+	CALL	BDOS_FCB_OPEN
 	CP	$FF
 	JR	Z, VALIDATE_FILE_MISSING
 
@@ -1451,16 +1416,12 @@ VALIDATE_FILE_ACCESS:
 	CP	1
 	JR	Z, VALIDATE_FILE_CLOSE_OK
 
-	LD	DE, FCB_WORK
-	LD	C, $10
-	CALL	BDOS
+	CALL	BDOS_FCB_CLOSE
 	LD	A, ERR_FILE_READ
 	RET
 
 VALIDATE_FILE_CLOSE_OK:
-	LD	DE, FCB_WORK
-	LD	C, $10
-	CALL	BDOS
+	CALL	BDOS_FCB_CLOSE
 	XOR	A
 	RET
 
@@ -1496,35 +1457,24 @@ VALIDATE_MYM_STRUCTURE:
 #ENDIF
 
 VALIDATE_PTX_STRUCTURE:
-	CALL	PTX_PRINTABLE_PREFIX
-	OR	A
-	JP	NZ, VALIDATE_FORMAT_INVALID
 	CALL	PTX_MATCH_VORTEX_HEADER
 	OR	A
 	JR	Z, VALIDATE_PTX_OK
 	CALL	PTX_MATCH_PROTRACKER_HEADER
 	OR	A
+	JR	Z, VALIDATE_PTX_OK
+	; Classic layout: plain 30-byte name at +0, signature at $1E. The old
+	; 16-byte printable-prefix gate was fatal for these; the signature
+	; match is the real check, so the fallback runs unconditionally.
+	CALL	PTX_MATCH_VORTEX_HDR_C
+	OR	A
+	JR	Z, VALIDATE_PTX_OK
+	CALL	PTX_MATCH_PROTRACKER_HDR_C
+	OR	A
 	JP	NZ, VALIDATE_FORMAT_INVALID
 
 VALIDATE_PTX_OK:
 	XOR	A
-	RET
-
-PTX_PRINTABLE_PREFIX:
-	LD	HL, DMA_BUFFER
-	LD	B, 16
-
-PTX_PRINTABLE_LOOP:
-	LD	A, (HL)
-	CALL	IS_PRINTABLE_ASCII
-	JR	NZ, PTX_PRINTABLE_BAD
-	INC	HL
-	DJNZ	PTX_PRINTABLE_LOOP
-	XOR	A
-	RET
-
-PTX_PRINTABLE_BAD:
-	LD	A, 1
 	RET
 
 PTX_MATCH_SIG:
@@ -1554,6 +1504,12 @@ PTX_MATCH_VORTEX_MUSIC:
 PTX_MATCH_VORTEX_GO:
 	LD	DE, PTX_SIG_VORTEX
 	JP	PTX_MATCH_SIG
+PTX_MATCH_VORTEX_HDR_C:		; classic layout: signature at $1E
+	LD	HL, DMA_BUFFER + $1E
+	JR	PTX_MATCH_VORTEX_GO
+PTX_MATCH_VORTEX_MUS_C:
+	LD	HL, MUSIC_BUF + $1E
+	JR	PTX_MATCH_VORTEX_GO
 
 PTX_MATCH_PROTRACKER_HEADER:
 	LD	HL, DMA_BUFFER
@@ -1563,18 +1519,12 @@ PTX_MATCH_PROTRACKER_MUSIC:
 PTX_MATCH_PROTRACKER_GO:
 	LD	DE, PTX_SIG_PROTRACKER
 	JP	PTX_MATCH_SIG
-
-IS_PRINTABLE_ASCII:
-	CP	32
-	JR	C, IS_PRINTABLE_BAD
-	CP	127
-	JR	NC, IS_PRINTABLE_BAD
-	XOR	A
-	RET
-
-IS_PRINTABLE_BAD:
-	LD	A, 1
-	RET
+PTX_MATCH_PROTRACKER_HDR_C:	; classic layout: signature at $1E
+	LD	HL, DMA_BUFFER + $1E
+	JR	PTX_MATCH_PROTRACKER_GO
+PTX_MATCH_PROTRACKER_MUS_C:
+	LD	HL, MUSIC_BUF + $1E
+	JR	PTX_MATCH_PROTRACKER_GO
 
 VALIDATE_FORMAT_INVALID:
 	LD	A, ERR_INVALID_DATA
@@ -1598,6 +1548,12 @@ ENGINE_INIT_PTX:
 	OR	A
 	JP	Z, ENGINE_INIT_PTX_BULBA
 	CALL	PTX_MATCH_PROTRACKER_MUSIC
+	OR	A
+	JP	Z, ENGINE_INIT_PTX_BULBA
+	CALL	PTX_MATCH_VORTEX_MUS_C
+	OR	A
+	JP	Z, ENGINE_INIT_PTX_BULBA
+	CALL	PTX_MATCH_PROTRACKER_MUS_C
 	OR	A
 	JP	Z, ENGINE_INIT_PTX_BULBA
 	LD	A, ERR_INVALID_DATA
@@ -1723,9 +1679,7 @@ SCAN_DONE:
 	; Restore DMA to default ($0080) before returning from scan.
 	; The DMA was set to DMA_BUFFER during BDOS 11h/12h calls; if we don't restore it,
 	; any subsequent BDOS call may read/write wrong location, corrupting memory.
-	LD	DE, $0080
-	LD	C, $1A
-	CALL	BDOS
+	CALL	BDOS_DMA_DEFAULT
 	LD	A, (TRACK_COUNT)
 	RET
 
@@ -1829,11 +1783,17 @@ EXTR_UNSUPPORTED:
 	XOR	A
 	RET
 
+; Z if the playlist is empty (TRACK_COUNT = 0). A = TRACK_COUNT.
+; RET preserves flags, so callers branch on the result directly.
+TRACK_COUNT_TEST:
+	LD	A, (TRACK_COUNT)
+	OR	A
+	RET
+
 ; Search TRACK_LIST for SCAN_NAME_BUF.
 ; Returns A=1 if found, A=0 if not.
 TRACK_LIST_FIND:
-	LD	A, (TRACK_COUNT)
-	OR	A
+	CALL	TRACK_COUNT_TEST
 	JR	Z, TRACK_FIND_NOTFOUND
 	LD	B, A
 	LD	HL, TRACK_LIST
@@ -1877,19 +1837,7 @@ TRACK_LIST_ADD:
 	CP	MAX_TRACKS
 	RET	NC
 	; Compute destination: TRACK_LIST + count * TRACK_NAME_LEN
-	LD	B, A
-	LD	HL, 0
-TRACK_ADD_MUL:
-	LD	A, B
-	OR	A
-	JR	Z, TRACK_ADD_MUL_DONE
-	DEC	B
-	LD	DE, TRACK_NAME_LEN
-	ADD	HL, DE
-	JR	TRACK_ADD_MUL
-TRACK_ADD_MUL_DONE:
-	LD	DE, TRACK_LIST
-	ADD	HL, DE
+	CALL	UI_TRACK_PTR
 	; Copy SCAN_NAME_BUF to HL (TRACK_NAME_LEN bytes)
 	LD	DE, SCAN_NAME_BUF
 	LD	B, TRACK_NAME_LEN
@@ -1907,8 +1855,7 @@ TRACK_ADD_COPY:
 ; Selected item (index == TRACK_SELECTED) is prefixed with "> ".
 ; All others are prefixed with "  ".
 PRINT_TRACK_LIST:
-	LD	A, (TRACK_COUNT)
-	OR	A
+	CALL	TRACK_COUNT_TEST
 	RET	Z
 	LD	B, A		; B = loop counter (TRACK_COUNT down to 1)
 	LD	C, 0		; C = current 0-based index
@@ -1934,8 +1881,7 @@ PRINT_TRACK_UNSEL:
 PRINT_TRACK_NAME:
 	LD	D, H
 	LD	E, L
-	CALL	PRTSTR
-	CALL	CRLF
+	CALL	PRSTRL
 	POP	HL
 	LD	DE, TRACK_NAME_LEN
 	ADD	HL, DE
@@ -1968,62 +1914,6 @@ PRINT_DEC_UNITS:
 ;===============================================================================
 ; Milestone 4: Playback architecture foundation
 ;===============================================================================
-
-; Write AY register REG with value VAL.
-; Inputs: B = register number (0-13), C = value.
-; Clobbers: AF.
-PSG_WRITE_REG:
-	PUSH	BC
-	CALL	PSG_IO_SLOW_ENTER
-	LD	A, C			; Save value
-	LD	(PSG_TEMP_VAL), A
-	LD	A, (PSG_REG_PORT)	; Load RSEL port
-	LD	C, A
-	LD	A, B			; Register number
-	LD	B, 0
-	OUT	(C), A			; Write register select
-	LD	A, (PSG_DATA_PORT)	; Load RDAT port
-	LD	C, A
-	LD	A, (PSG_TEMP_VAL)	; Recover value
-	OUT	(C), A			; Write data
-	CALL	PSG_IO_SLOW_EXIT
-	POP	BC
-	RET
-
-; Write AY register REG with value VAL to optional chip B.
-; Inputs: B = register number (0-13), C = value.
-; Clobbers: AF, D, E.
-PSG_WRITE_REG_B:
-	PUSH	BC
-	CALL	PSG_IO_SLOW_ENTER
-	LD	A, C			; Save value
-	LD	(PSG_TEMP_VAL), A
-	LD	A, (PSG2_REG_PORT)	; Load RSEL port for chip B
-	LD	C, A
-	LD	A, B			; Register number
-	LD	B, 0
-	OUT	(C), A			; Write register select
-	LD	A, (PSG2_DATA_PORT)	; Load RDAT port for chip B
-	LD	C, A
-	LD	A, (PSG_TEMP_VAL)	; Recover value
-	OUT	(C), A			; Write data
-	CALL	PSG_IO_SLOW_EXIT
-	POP	BC
-	RET
-
-; Milestone 8 prep: route register writes through output mode.
-; AUDIO_OUT_AY: write only chip A.
-; AUDIO_OUT_TURBOSOUND: mirror writes to both chips.
-PSG_WRITE_ROUTED:
-	LD	A, 1
-	LD	(PSG_TOUCHED), A
-	LD	A, (AUDIO_OUT_MODE)
-	CP	AUDIO_OUT_TURBOSOUND
-	JR	NZ, PSG_WRITE_ROUTED_A
-	CALL	PSG_WRITE_REG
-	JP	PSG_WRITE_REG_B
-PSG_WRITE_ROUTED_A:
-	JP	PSG_WRITE_REG
 
 ; Z180 slow I/O (tune.com SLOWIO/NORMIO). Z180_IO_BASE=$C0 on RCZ180 EB per CFGTBL.
 PSG_IO_SLOW_ENTER:
@@ -2067,6 +1957,24 @@ PSG_IO_EXIT_DONE:
 PSG_ROUT_BLOCK:
 	LD	A, 1
 	LD	(PSG_TOUCHED), A
+	LD	A, (SAAMD)
+	OR	A
+	JR	Z, PSG_ROUT_BLOCK_AY
+	; SAA1099 backend: translate the 14-byte AY image at (HL).
+	; TSMOD_CURSEL $FE (TS module chip 2) -> SAA channels 3-5.
+	DI
+	PUSH	IX			; SAA_XLATE uses IX
+	LD	A, (TSMOD_CURSEL)
+	CP	$FE
+	LD	A, 0
+	JR	NZ, PSG_ROUT_SAA0
+	LD	A, 3
+PSG_ROUT_SAA0:
+	CALL	SAA_XLATE
+	POP	IX
+	EI
+	RET
+PSG_ROUT_BLOCK_AY:
 	DI
 	CALL	TSMOD_SLOWIO		; slow enter + optional module chip select
 	LD	A, (PSG_DATA_PORT)
@@ -2118,12 +2026,6 @@ PSG_MUTE_ALL:
 	; tune.com default: direct ROUT mute (zeros + bulk write), not BF_SNDRESET.
 	JP	PSG_MUTE_ROUT
 
-PSG_SILENCE:
-	JP	PSG_MUTE_ALL
-
-PSG_MUTE_DIRECT:
-	JP	PSG_MUTE_ALL
-
 ; Playback state machine dispatcher.
 ; Called once per audio frame (50 Hz, polled in M6 main loop).
 ; Checks PLAY_STATE; if PLAYING dispatches to per-engine tick.
@@ -2162,6 +2064,8 @@ PLAYBACK_TICK_DONE:
 #include "ansiui.inc"
 
 #include "tsmodule.inc"
+
+#include "saa1099.inc"
 
 #DEFINE PTX_HDR_OFFSET $62
 #DEFINE PT3SIG0 'P'
@@ -2222,6 +2126,25 @@ PTX_ENGINE_STOP:
 	RET
 
 TS_PORTS_SETUP:
+	LD	A, (SAAMD)
+	OR	A
+	JR	Z, TS_PORTS_SETUP_AY
+	; SAA1099 backend: one chip has 6 tone channels — play both TS chips
+	; on it, chip 1 -> SAA ch 0-2, chip 2 -> SAA ch 3-5.  Reuse the module
+	; topology: TS_SETPORTS1/2_MOD set TSMOD_CURSEL ($FF/$FE), and the SAA
+	; branch in ROUT maps that to base channel 0/3.
+	; Seed chip-1 ports from the AY play pair so an O-toggle to AY has
+	; sane ports (SAA mode otherwise leaves TS_PORT1_* zeroed).
+	LD	A, (PSG_PLAY_REG_PORT)
+	LD	(TS_PORT1_RSEL), A
+	LD	A, (PSG_PLAY_DATA_PORT)
+	LD	(TS_PORT1_RDAT), A
+	LD	A, TS_TOPO_MODULE
+	LD	(TS_TOPOLOGY), A
+	LD	A, 1
+	LD	(TS_DUALHW), A
+	RET
+TS_PORTS_SETUP_AY:
 	LD	A, (PSG_PLAY_REG_PORT)
 	LD	(TS_PORT1_RSEL), A
 	LD	(TS_PORT2_RSEL), A
@@ -2236,8 +2159,18 @@ TS_PORTS_SETUP:
 	CP	TS_TOPO_MODULE
 	JP	Z, TS_PORTS_SETUP_MODULE
 	CP	TS_TOPO_DUALCARD
-	JP	Z, TS_PORTS_CFG_DUAL
+	JR	NZ, TS_PORTS_SETUP_AUTO
 
+	; Dual-card + SAA as second card: v0.1.35 vtunecfg forced dual-card
+	; just to declare the O-toggle alternate. card2=5 can never be a TS
+	; second AY — reinterpret as the AVR-module probe so the user's
+	; module topology is healed without re-running vtunecfg.
+	LD	A, (CFG_AY_CARD2)
+	CP	HW_MODE_SAA
+	JP	Z, TS_PORTS_SETUP_MODULE
+	JP	TS_PORTS_CFG_DUAL
+
+TS_PORTS_SETUP_AUTO:
 	; Auto: try a second real AY (HBIOS). Do NOT promote Hi-Z to
 	; AVR module — write-only AY clones (e.g. KC89C72) and empty
 	; buses look identical to the dual-AVR module. Use CFG/-tsm.
@@ -2310,13 +2243,7 @@ AY_CARD_TS2_COLECO:
 ; Probe HBIOS / tune-style fallback for a second distinct AY. Sets TS_DUALHW
 ; on success. On Z180, skip the non-readback card swap (unsafe I/O window).
 TS_PORTS_TRY_DUALCARD:
-	LD	HL, ($FFFC)
-	LD	A, 'W'
-	CP	(HL)
-	JR	NZ, TS_PORTS_TRY_PROBE
-	INC	HL
-	LD	A, ~'W'
-	CP	(HL)
+	CALL	HBIOS_IDENT_OK
 	JR	NZ, TS_PORTS_TRY_PROBE
 
 	LD	C, 1			; Query sound unit 1 (second device)
@@ -2456,10 +2383,10 @@ TS_DESC_MSX:
 	LD	DE, HW_DESC_MSX
 	RET
 TS_DESC_COLECO:
-	LD	DE, TSSTR_COLECO
+	LD	DE, HW_DESC_COLECO
 	RET
 TS_DESC_RC:
-	LD	DE, TSSTR_RC
+	LD	DE, HW_DESC_EB_RC
 	RET
 TS_DESC_EB:
 	LD	DE, HW_DESC_EB_Z180
@@ -2854,6 +2781,8 @@ MAIN_POLL_BDOS:
 	AND	$7F
 	OR	A
 	JP	Z, MAIN_LOOP_NOKEY
+	CP	'l'			; preserve case for the l/L loop toggle
+	JR	Z, MAIN_KEY_GOT
 	CALL	TO_UPPER
 MAIN_KEY_GOT:
 
@@ -2892,6 +2821,8 @@ MAIN_KEY_GOT:
 	JP	Z, MAIN_LOOP_TRK_TOGGLE
 	CP	KEY_REDRAW
 	JP	Z, MAIN_REDRAW_REQ
+	CP	KEY_OUTPUT
+	JP	Z, MAIN_OUTPUT_TOGGLE
 	; CSI auto-repeat sticky: bare A/B/C/D mean arrows, not WASD.
 	LD	C, A
 	LD	A, (CSI_ARROW_STICKY)
@@ -2945,8 +2876,7 @@ MAIN_LOOP_CLR_STICKY:
 ; Mute immediately when playing so the current note does not sustain through
 ; CSI wait / reload; skip PLAYBACK_TICK while ESC_CSI_STATE is pending.
 MAIN_ESC:
-	LD	A, (TRACK_COUNT)
-	OR	A
+	CALL	TRACK_COUNT_TEST
 	JP	Z, MAIN_ESC_QUIT		; direct-file: bare Esc quits
 	CALL	FORCED_DLY_FRAME_END	; EI before BDOS CSI probes
 	LD	A, (PLAY_STATE)
@@ -2962,8 +2892,7 @@ MAIN_ESC_ARM:
 ; Bare '[' in the key poll: Esc was dropped (hold-arrow desync). Treat as
 ; CSI introducer and spin for the final so 'A' is Up, not WASD Left.
 MAIN_ESC_ORPHAN_CSI:
-	LD	A, (TRACK_COUNT)
-	OR	A
+	CALL	TRACK_COUNT_TEST
 	JP	Z, MAIN_LOOP_NODELAY
 	CALL	FORCED_DLY_FRAME_END
 	LD	A, $FF
@@ -3023,8 +2952,7 @@ MAIN_ESC_QUIT:
 
 ; Triple-DEL arms deletion of the selected track (playlist mode only).
 MAIN_DEL_PRESS:
-	LD	A, (TRACK_COUNT)
-	OR	A
+	CALL	TRACK_COUNT_TEST
 	JP	Z, MAIN_LOOP_NODELAY	; single-file mode: ignore
 	LD	A, (DELCNT)
 	INC	A
@@ -3049,16 +2977,11 @@ MAIN_DELETE_ATTEMPT:
 	LD	(PLAY_STATE), A
 	CALL	START_EXIT_SILENCE
 MAIN_DEL_PROMPT:
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	JR	Z, MAIN_DEL_PROMPT_PLAIN
 	CALL	UI_FOOTER_STATE_ROW
 	JR	C, MAIN_DEL_PROMPT_PLAIN
-	PUSH	BC
-	CALL	UI_CLR_ROW
-	POP	BC
-	LD	C, 1
-	CALL	TCFG_ANSI_AT
+	CALL	UI_CLR_ROW_HOME
 	CALL	TCFG_COL_PRM
 	JR	MAIN_DEL_PROMPT2
 MAIN_DEL_PROMPT_PLAIN:
@@ -3096,17 +3019,12 @@ MAIN_DEL_NO2:
 	CALL	MAIN_DEL_REDRAW_STATUS
 	JP	MAIN_LOOP
 MAIN_DEL_YES:
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	JR	Z, MAIN_DEL_YES_PLAIN
 	CALL	TCFG_COL_RST
 	CALL	UI_FOOTER_STATE_ROW
 	JR	C, MAIN_DEL_YES_PLAIN
-	PUSH	BC
-	CALL	UI_CLR_ROW
-	POP	BC
-	LD	C, 1
-	CALL	TCFG_ANSI_AT
+	CALL	UI_CLR_ROW_HOME
 	JR	MAIN_DEL_YES2
 MAIN_DEL_YES_PLAIN:
 	CALL	CRLF
@@ -3128,8 +3046,7 @@ MAIN_DEL_YES2:
 	LD	A, (TRACK_SELECTED)
 	LD	(DEL_STATE), A		; reuse as scratch: desired index
 	CALL	SCAN_TRACKS			; resets TRACK_COUNT/SELECTED
-	LD	A, (TRACK_COUNT)
-	OR	A
+	CALL	TRACK_COUNT_TEST
 	JP	Z, MAIN_LOOP_END		; nothing left — exit
 	; Restore the deleted slot, clamped to the new list end
 	LD	B, A				; B = count
@@ -3147,24 +3064,15 @@ MAIN_DEL_CLAMP_OK:
 
 ; Redraw the status row after a cancelled delete prompt.
 MAIN_DEL_REDRAW_STATUS:
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	JR	Z, MAIN_DEL_RS_PLAIN
 	LD	A, (PLAY_STATE)
 	CP	PLAY_PAUSED
 	JP	Z, UI_STATUS_PAUSED
 	JP	UI_STATUS_PLAYING
 MAIN_DEL_RS_PLAIN:
-	LD	A, (PLAY_STATE)
-	CP	PLAY_PAUSED
-	JR	Z, MAIN_DEL_RS_P
-	LD	DE, MSG_STATE_PLAYING
-	JR	MAIN_DEL_RS_E
-MAIN_DEL_RS_P:
-	LD	DE, MSG_STATE_PAUSED
-MAIN_DEL_RS_E:
-	CALL	PRTSTR
-	JP	CRLF
+	CALL	GET_STATE_MSG
+	JP	PRSTRL
 
 ; Matrix navigation: marker == current track, a move switches tracks.
 MAIN_NAV_UP:
@@ -3180,12 +3088,8 @@ MAIN_NAV_RIGHT:
 	CALL	UI_NAV_RIGHT
 MAIN_NAV_GO:
 	LD	(UI_IDXTMP), A		; UI_NAV_* clobber C; park the index
-	LD	A, (TRACK_COUNT)
-	OR	A
+	CALL	NAV_PREP
 	JP	Z, MAIN_LOOP_NODELAY
-	CALL	NAV_SAVE_IF_IDLE
-	LD	A, (TRACK_SELECTED)
-	LD	(TRACK_OLD), A
 	LD	A, (UI_IDXTMP)
 	LD	(TRACK_SELECTED), A
 	JP	MAIN_NAV_RELOAD_OR_DEFER
@@ -3202,8 +3106,7 @@ MAIN_REDRAW_REQ:
 MAIN_REDRAW_STOP:
 	XOR	A
 	LD	(PLAY_STATE), A		; no ticks during paint
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	JR	Z, MAIN_REDRAW_RESUME
 	LD	A, (NAV_SAVED_STATE)
 	CP	PLAY_PAUSED
@@ -3225,6 +3128,77 @@ MAIN_REDRAW_PAUSED:
 	LD	(PLAY_STATE), A
 	JP	MAIN_LOOP
 
+; O: switch live output between the AY/YM path and the SAA1099 mid-song.
+; Mutes the chip being left, flips SAAMD (the per-frame dispatch flag in
+; PSG_ROUT_BLOCK), mutes the target chip (no stuck notes), swaps the
+; Hardware: description, and queues a deferred status note (printed after
+; WAITQ, so no console I/O before the frame delay). Song position is
+; untouched: the same AY register image just routes to the other chip.
+; Both sides must be "known": the SAA is write-only (no presence test), so
+; it counts only when explicitly configured (-saa / VTUNE.CFG card 5);
+; the AY side needs an AY source found at startup (OUT_AY_AV = 0).
+; Otherwise O prints "no alternate output available" and changes nothing.
+; TurboSound: dual AY cards -> one SAA playing 3+3 (topology forced to the
+; module plumbing while SAAMD=1, restored on the way back).
+MAIN_OUTPUT_TOGGLE:
+	LD	A, (SAAMD)
+	OR	A
+	JR	Z, MAIN_OUT_TO_SAA
+	; SAA -> AY: only when an AY path was configured/detected at startup
+	LD	A, (OUT_AY_AV)
+	OR	A
+	JR	NZ, MAIN_OUT_NONE
+	CALL	START_EXIT_SILENCE	; SAAMD=1: SAA full reset
+	XOR	A
+	LD	(SAAMD), A
+	LD	A, (OUT_SAVED_TOPO)
+	CP	$FF
+	JR	Z, MAIN_OUT_TO_AY1
+	LD	(TS_TOPOLOGY), A	; restore pre-toggle AY topology
+	LD	A, $FF
+	LD	(OUT_SAVED_TOPO), A
+MAIN_OUT_TO_AY1:
+	CALL	OUT_SWAP_DESC
+	CALL	START_EXIT_SILENCE	; silence target AY side too
+	LD	A, STATUS_OUT_AY
+	JR	MAIN_OUT_DONE
+MAIN_OUT_TO_SAA:
+	; AY -> SAA1099: only when the SAA was explicitly configured
+	; (-saa / VTUNE.CFG card 5) — it is write-only, no presence test.
+	LD	A, (OUT_SAA_AV)
+	OR	A
+	JR	NZ, MAIN_OUT_NONE
+	CALL	START_EXIT_SILENCE	; SAAMD=0: AY/TS-aware mute
+	LD	A, 1
+	LD	(SAAMD), A
+	LD	A, (TS_DUALHW)		; dual AY topology -> single SAA 3+3
+	OR	A
+	JR	Z, MAIN_OUT_TO_SAA1
+	LD	A, (TS_TOPOLOGY)
+	CP	TS_TOPO_MODULE
+	JR	Z, MAIN_OUT_TO_SAA1	; already module: nothing to save
+	LD	(OUT_SAVED_TOPO), A
+	LD	A, TS_TOPO_MODULE
+	LD	(TS_TOPOLOGY), A
+MAIN_OUT_TO_SAA1:
+	CALL	OUT_SWAP_DESC
+	CALL	START_EXIT_SILENCE	; SAA_INIT: clean slate on the target
+	LD	A, STATUS_OUT_SAA
+MAIN_OUT_DONE:
+	LD	(STATUS_MSG_PENDING), A
+	JP	MAIN_LOOP_NODELAY
+MAIN_OUT_NONE:
+	LD	A, STATUS_OUT_NONE
+	JR	MAIN_OUT_DONE
+
+; Swap the active and alternate hardware description pointers (O toggle).
+OUT_SWAP_DESC:
+	LD	HL, (HW_CONFIG_DESC)
+	LD	DE, (ALT_HW_DESC)
+	LD	(HW_CONFIG_DESC), DE
+	LD	(ALT_HW_DESC), HL
+	RET
+
 MAIN_QUIT:
 	CALL	FORCED_DLY_FRAME_END
 	XOR	A
@@ -3241,8 +3215,7 @@ MAIN_PAUSE_TOGGLE:
 	LD	A, PLAY_PAUSED
 	LD	(PLAY_STATE), A
 	CALL	START_EXIT_SILENCE
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	JR	Z, MAIN_PAUSE_PLAIN
 	CALL	UI_DRAW_STATE_PAUSED
 	CALL	UI_CURSOR_ON_SELECTED
@@ -3266,8 +3239,7 @@ MAIN_RESUME:
 MAIN_RESUME_PLAY:
 	LD	A, PLAY_PLAYING
 	LD	(PLAY_STATE), A
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	JR	Z, MAIN_RESUME_PLAIN
 	CALL	UI_DRAW_STATE_PLAYING
 	CALL	UI_CURSOR_ON_SELECTED
@@ -3280,8 +3252,7 @@ MAIN_RESUME_PLAIN:
 ; Enter: resume when paused on the already-loaded track; otherwise load
 ; TRACK_SELECTED and play (e.g. paused browse with a pending selection).
 MAIN_ENTER_PLAY:
-	LD	A, (TRACK_COUNT)
-	OR	A
+	CALL	TRACK_COUNT_TEST
 	JP	Z, MAIN_LOOP_NODELAY	; direct-file mode: ignore
 	LD	A, (PLAY_STATE)
 	CP	PLAY_PAUSED
@@ -3299,12 +3270,9 @@ MAIN_ENTER_PLAY_RELOAD:
 	JP	MAIN_RELOAD_TRACK
 
 MAIN_NEXT:
-	LD	A, (TRACK_COUNT)
-	OR	A
+	CALL	NAV_PREP
 	JP	Z, MAIN_LOOP_NODELAY
-	CALL	NAV_SAVE_IF_IDLE	; don't clobber PLAY_PLAYING mid-settle
-	LD	A, (TRACK_SELECTED)
-	LD	(TRACK_OLD), A
+	LD	A, (TRACK_SELECTED)	; NAV_PREP returns the count in A
 	INC	A
 	LD	HL, TRACK_COUNT
 	CP	(HL)
@@ -3315,12 +3283,9 @@ MAIN_NEXT_OK:
 	JP	MAIN_NAV_RELOAD_OR_DEFER
 
 MAIN_PREV:
-	LD	A, (TRACK_COUNT)
-	OR	A
+	CALL	NAV_PREP
 	JP	Z, MAIN_LOOP_NODELAY
-	CALL	NAV_SAVE_IF_IDLE	; don't clobber PLAY_PLAYING mid-settle
-	LD	A, (TRACK_SELECTED)
-	LD	(TRACK_OLD), A
+	LD	A, (TRACK_SELECTED)	; NAV_PREP returns the count in A
 	OR	A
 	JR	NZ, MAIN_PREV_DEC
 	LD	A, (TRACK_COUNT)
@@ -3341,6 +3306,20 @@ NAV_SAVE_IF_IDLE:
 	RET	NZ
 	LD	A, (PLAY_STATE)
 	LD	(NAV_SAVED_STATE), A
+	RET
+
+; Nav-key preamble: Z when no tracks (caller jumps to MAIN_LOOP_NODELAY);
+; otherwise saves play state if idle and snapshots TRACK_SELECTED to TRACK_OLD.
+; Returns A = TRACK_COUNT with NZ intact: NAV_SAVE_IF_IDLE's OR A would leave
+; flags describing NAV_DEBOUNCE, not the track count (v0.1.37 nav regression).
+NAV_PREP:
+	CALL	TRACK_COUNT_TEST
+	RET	Z
+	PUSH	AF			; keep count/NZ across the save+snapshot
+	CALL	NAV_SAVE_IF_IDLE
+	LD	A, (TRACK_SELECTED)
+	LD	(TRACK_OLD), A
+	POP	AF
 	RET
 
 ; Track selected by a manual nav key (arrows / WASD / N/P).
@@ -3520,8 +3499,7 @@ MAIN_LOOP_SET:
 MAIN_LOOP_SET_NEW:
 	LD	A, B
 	LD	(LOOP_MODE), A
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	JR	NZ, MAIN_LOOP_SET_UI
 	LD	A, (LOOP_MODE)
 	INC	A
@@ -3554,8 +3532,7 @@ MAIN_NO_DEBOUNCE:
 	LD	A, (LOOP_MODE)
 	CP	LOOP_TRACK
 	JP	Z, MAIN_RELOAD_CHECK
-	LD	A, (TRACK_COUNT)
-	OR	A
+	CALL	TRACK_COUNT_TEST
 	JR	Z, MAIN_LOOP_END		; direct-file playback, no loop — exit
 	; Playlist: track ended — always advance to the next track.
 	LD	A, (TRACK_SELECTED)
@@ -3600,8 +3577,14 @@ PRINT_DEFERRED_STATUS:
 	XOR	A
 	LD	(STATUS_MSG_PENDING), A
 	POP	AF
+	CP	STATUS_OUT_AY
+	JR	Z, PDS_OUT_AY
+	CP	STATUS_OUT_SAA
+	JR	Z, PDS_OUT_SAA
+	CP	STATUS_OUT_NONE
+	JR	Z, PDS_OUT_NONE
 	CP	STATUS_REDRAW
-	JR	Z, PDS_REDRAW
+	JP	Z, PDS_REDRAW
 	CP	STATUS_LOOP_UI
 	JR	Z, PDS_LOOP_UI
 	CP	STATUS_PLAYING
@@ -3621,17 +3604,44 @@ PDS_LOOP_PLAYLIST:
 	LD	DE, MSG_LOOP_PLAYLIST
 	JR	PDS_EMIT
 PDS_PAUSED:
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	JR	Z, PDS_PAUSED_PLAIN
 	CALL	UI_STATUS_PAUSED
 	RET
 PDS_PAUSED_PLAIN:
 	LD	DE, MSG_STATE_PAUSED
 	JR	PDS_EMIT
+PDS_OUT_AY:
+	CALL	UI_ACTIVE_TEST
+	JR	Z, PDS_OUT_AY_PLAIN
+	CALL	UI_OUT_HW_ROW
+	RET
+PDS_OUT_AY_PLAIN:
+	LD	DE, MSG_OUT_AY
+	JR	PDS_EMIT
+PDS_OUT_SAA:
+	CALL	UI_ACTIVE_TEST
+	JR	Z, PDS_OUT_SAA_PLAIN
+	CALL	UI_OUT_HW_ROW
+	RET
+PDS_OUT_SAA_PLAIN:
+	LD	DE, MSG_OUT_SAA
+	JR	PDS_EMIT
+PDS_OUT_NONE:
+	CALL	UI_ACTIVE_TEST
+	JR	Z, PDS_OUT_NONE_PLAIN
+	; UI: show the note on the State footer row (next state change rewrites it)
+	CALL	UI_FOOTER_STATE_ROW
+	RET	C
+	CALL	UI_CLR_ROW_HOME
+	LD	DE, MSG_OUT_NONE
+	CALL	PRTSTR
+	JP	UI_CURSOR_ON_SELECTED
+PDS_OUT_NONE_PLAIN:
+	LD	DE, MSG_OUT_NONE
+	JR	PDS_EMIT
 PDS_PLAYING:
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	JR	Z, PDS_PLAYING_PLAIN
 	CALL	UI_STATUS_PLAYING
 	RET
@@ -3649,8 +3659,7 @@ PDS_REDRAW:
 
 ; LOOP_TRACK: reload from disk (playlist) or re-init in memory (direct file).
 MAIN_RELOAD_CHECK:
-	LD	A, (TRACK_COUNT)
-	OR	A
+	CALL	TRACK_COUNT_TEST
 	JP	Z, MAIN_RELOAD_DIRECT
 	JP	MAIN_RELOAD_TRACK
 
@@ -3679,8 +3688,7 @@ MAIN_RELOAD_TRACK:
 	; TS-aware; no-op if the PSG is already silent (end-of-track advance).
 	CALL	START_EXIT_SILENCE
 	; d1: move '>' before slow load so selection feels instant.
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	CALL	NZ, UI_UPDATE_MARKER_DELTA
 	CALL	COPY_SELECTED_TRACK_TO_ARG
 	CALL	CLASSIFY_ARG_EXTENSION
@@ -3705,8 +3713,7 @@ MAIN_RELOAD_TRACK:
 	CALL	META_SNAPSHOT
 	; INIT/ROUT may leave audible residue; kill it before any slow UI work.
 	CALL	START_EXIT_SILENCE
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	JR	Z, MAIN_RELOAD_SHOW_PLAIN
 	; c: input/meta/hardware values only — not the playlist tiles.
 	CALL	UI_TRACK_STATUS_UPDATE
@@ -3745,8 +3752,7 @@ MAIN_RELOAD_STATE_OK:
 	LD	(CSI_STICKY_TTL), A
 	LD	A, PLAY_PLAYING
 	LD	(NAV_SAVED_STATE), A	; consume: default is always play
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	JP	NZ, MAIN_LOOP
 	CALL	CRLF
 	CALL	PRINT_TRACK_LIST	; refresh '>' marker on the new selection
@@ -3755,34 +3761,14 @@ MAIN_RELOAD_STATE_OK:
 	CALL	CRLF
 	CALL	PRINT_SONG_META_PLAIN
 	CALL	PRINT_PLAYBACK_HW_CONFIG
-	LD	A, (PLAY_STATE)
-	CP	PLAY_PAUSED
-	JR	Z, MAIN_RELOAD_SHOW_PAUSED
-	LD	DE, MSG_STATE_PLAYING
-	JR	MAIN_RELOAD_SHOW_STATE
-MAIN_RELOAD_SHOW_PAUSED:
-	LD	DE, MSG_STATE_PAUSED
-MAIN_RELOAD_SHOW_STATE:
-	CALL	PRTSTR
-	CALL	CRLF
+	CALL	GET_STATE_MSG
+	CALL	PRSTRL
 	JP	MAIN_LOOP
 
 ; Copy TRACK_SELECTED entry from TRACK_LIST to ARG_BUFFER.
 COPY_SELECTED_TRACK_TO_ARG:
 	LD	A, (TRACK_SELECTED)
-	LD	B, A
-	LD	HL, 0
-COPY_SEL_MUL:
-	LD	A, B
-	OR	A
-	JR	Z, COPY_SEL_MUL_DONE
-	DEC	B
-	LD	DE, TRACK_NAME_LEN
-	ADD	HL, DE
-	JR	COPY_SEL_MUL
-COPY_SEL_MUL_DONE:
-	LD	DE, TRACK_LIST
-	ADD	HL, DE
+	CALL	UI_TRACK_PTR
 	LD	DE, ARG_BUFFER
 	LD	B, TRACK_NAME_LEN
 COPY_SEL_CPY:
@@ -3870,7 +3856,12 @@ PRINT_HW_VAL_TS:
 
 PRINT_HW_VAL_AVR:
 	CALL	PRINT_HW_DESC_VALUE
+	LD	A, (SAAMD)	; SAA reuses module plumbing but no FF/FE select
+	OR	A
 	LD	DE, MSG_HW_AVR_TAG
+	JR	Z, PRINT_HW_VAL_AVR1
+	LD	DE, MSG_HW_SAA_TS
+PRINT_HW_VAL_AVR1:
 	JP	PRTSTR
 
 PRINT_HW_VAL_TS_SINGLE:
@@ -3985,6 +3976,68 @@ PTX_TS_NEXT:
 ; Priority: 1) CLI (-msx/-rc/-eb/-coleco)  2) VTUNE.CFG primary card
 ;           3) HBIOS  4) probe  5) MSX default
 DETECT_HARDWARE_CONFIG:
+	CALL	OUT_COMPUTE_SAA_AV
+	LD	A, (SAAMD)
+	OR	A
+	JR	NZ, DETECT_HW_SAA
+	LD	A, (CFG_AY_CARD1)	; VTUNE.CFG primary card 5 = SAA1099
+	CP	HW_MODE_SAA
+	JR	NZ, DETECT_HW_AY
+	LD	A, (HW_DETECT_MODE)	; CLI AY switch (-msx/-rc/-eb/-coleco) wins over CFG
+	OR	A
+	JR	NZ, DETECT_HW_AY
+	LD	A, 1
+	LD	(SAAMD), A
+DETECT_HW_SAA:
+	; SAA1099 backend: write-only chip on fixed ports $75/$74 — no
+	; detection/probing possible or needed; just reset it and report.
+	; Also locate an AY path so the O key can toggle output live: the AY
+	; side counts as known only when CLI / CFG / HBIOS / probe found one
+	; (the bare MSX fallback leaves OUT_AY_AV set and O shows a note).
+	CALL	DETECT_HW_AY_KNOWN	; A=0 when an AY source applied
+	LD	(OUT_AY_AV), A
+	LD	HL, (HW_CONFIG_DESC)	; detected AY description (for O toggle)
+	LD	(ALT_HW_DESC), HL
+	LD	HL, HWSTR_SAA
+	LD	(HW_CONFIG_DESC), HL
+	CALL	SAA_INIT
+	XOR	A
+	RET
+
+; Same chain as DETECT_HW_AY (CLI -> CFG -> HBIOS -> probe -> MSX default),
+; but reports A=0 only when a real AY source applied; A=1 on bare fallback.
+DETECT_HW_AY_KNOWN:
+	CALL	CHECK_HW_CLI_FLAGS
+	OR	A
+	JR	NZ, DAK_TRY_CFG
+	XOR	A
+	RET
+DAK_TRY_CFG:
+	CALL	APPLY_CFG_CARD1
+	OR	A
+	JR	NZ, DAK_TRY_HBIOS
+	XOR	A
+	RET
+DAK_TRY_HBIOS:
+	CALL	DETECT_HBIOS_PLATFORM
+	OR	A
+	JR	NZ, DAK_TRY_PROBE
+	CALL	SANITIZE_AY_PORTS
+	XOR	A
+	RET
+DAK_TRY_PROBE:
+	CALL	PROBE_HARDWARE_CONFIG
+	OR	A
+	JR	NZ, DAK_NONE
+	CALL	SANITIZE_AY_PORTS
+	XOR	A
+	RET
+DAK_NONE:
+	CALL	SET_CONFIG_MSX
+	CALL	CAPTURE_PLATFORM_Z180	; keep Z180_IO_BASE valid for timing gates
+	LD	A, 1
+	RET
+DETECT_HW_AY:
 	CALL	CHECK_HW_CLI_FLAGS
 	OR	A
 	JR	NZ, DETECT_HW_TRY_CFG
@@ -4020,6 +4073,27 @@ DETECT_HW_FALLBACK:
 	CALL	SET_CONFIG_MSX
 	CALL	APPLY_Z180_FOR_PLATFORM	; MSX ports on Z180 still need DCNTL slow-I/O
 	XOR	A
+	RET
+
+; The SAA1099 is write-only — it cannot be probed, so for the O toggle it
+; counts as "known" only when explicitly configured: -saa (SAAMD), or
+; VTUNE.CFG primary/secondary card 5.  Sets OUT_SAA_AV: 0 = known.
+OUT_COMPUTE_SAA_AV:
+	LD	A, (CFG_AY_CARD1)
+	CP	HW_MODE_SAA
+	JR	Z, OCS_KNOWN
+	LD	A, (CFG_AY_CARD2)
+	CP	HW_MODE_SAA
+	JR	Z, OCS_KNOWN
+	LD	A, (SAAMD)
+	OR	A
+	JR	NZ, OCS_KNOWN
+	LD	A, 1
+	LD	(OUT_SAA_AV), A
+	RET
+OCS_KNOWN:
+	XOR	A
+	LD	(OUT_SAA_AV), A
 	RET
 
 ; Apply VTUNE.CFG primary card when non-zero. Same IDs as HW_MODE_*.
@@ -4067,9 +4141,9 @@ CHECK_HW_CLI_DONE:
 	XOR	A
 	RET
 
-; If HBIOS is present, record platform id and map Z180_IO_BASE (DCNTL slow-I/O).
-; No-op when HBIOS is absent (Z180_IO_BASE stays as set by SET_CONFIG_*).
-CAPTURE_PLATFORM_Z180:
+; Z if the HBIOS ident ('W' + complement) is present at ($FFFC).
+; RET preserves flags, so callers branch on the result directly.
+HBIOS_IDENT_OK:
 	LD	HL, ($FFFC)
 	LD	A, 'W'
 	CP	(HL)
@@ -4077,6 +4151,12 @@ CAPTURE_PLATFORM_Z180:
 	INC	HL
 	LD	A, ~'W'
 	CP	(HL)
+	RET
+
+; If HBIOS is present, record platform id and map Z180_IO_BASE (DCNTL slow-I/O).
+; No-op when HBIOS is absent (Z180_IO_BASE stays as set by SET_CONFIG_*).
+CAPTURE_PLATFORM_Z180:
+	CALL	HBIOS_IDENT_OK
 	RET	NZ
 	LD	B, BF_SYSVER
 	LD	C, 0
@@ -4088,13 +4168,7 @@ CAPTURE_PLATFORM_Z180:
 ; Detect RomWBW HBIOS and query the primary AY device ports.
 ; Returns A=0 on success, A!=0 on failure.
 DETECT_HBIOS_PLATFORM:
-	LD	HL, ($FFFC)		; HL := pointer to HBIOS ident
-	LD	A, 'W'
-	CP	(HL)
-	RET	NZ
-	INC	HL
-	LD	A, ~'W'
-	CP	(HL)
+	CALL	HBIOS_IDENT_OK
 	RET	NZ
 
 	LD	B, BF_SYSVER
@@ -4136,25 +4210,23 @@ DETECT_HBIOS_PLATFORM:
 
 ; Map HBIOS platform id to Z180 I/O base (tune.com CFGTBL Z180 column).
 APPLY_Z180_FOR_PLATFORM:
-	LD	A, (HBIOS_PLATFORM_ID)
 	LD	HL, HW_Z180_PLT_TBL
 APPLY_Z180_LOOP:
-	CP	(HL)
-	JR	Z, APPLY_Z180_FOUND
+	LD	C, (HL)			; platform id, or $FF terminator
 	INC	HL
-	LD	A, (HL)
+	LD	B, (HL)			; Z180 I/O base
+	INC	HL
+	LD	A, C
 	CP	$FF
 	JR	Z, APPLY_Z180_NONE
-	INC	HL
 	LD	A, (HBIOS_PLATFORM_ID)
-	JR	APPLY_Z180_LOOP
-APPLY_Z180_NONE:
-	LD	A, $FF
+	CP	C
+	JR	NZ, APPLY_Z180_LOOP
+	LD	A, B
 	LD	(Z180_IO_BASE), A
 	RET
-APPLY_Z180_FOUND:
-	INC	HL
-	LD	A, (HL)
+APPLY_Z180_NONE:
+	LD	A, $FF
 	LD	(Z180_IO_BASE), A
 	RET
 
@@ -4339,62 +4411,71 @@ RESTORE_PLAY_PSG_PORTS:
 	LD	(PSG_DATA_PORT), A
 	RET
 
-SET_CONFIG_MSX:
-	LD	A, $A0
-	LD	(PSG_REG_PORT), A
-	LD	A, $A1
+; Configuration setters: table-driven. Table entry: data port, reg port,
+; chip-2 data port, chip-2 reg port, description pointer, Z180_IO_BASE
+; ($FF = leave unchanged; MSX chip 2 uses the next port pair $A2/$A3).
+; Do not force Z180_IO_BASE=$FF in the common path: MSX-addressed cards on
+; SCZ180/RCZ180 still need DCNTL slow-I/O. Caller applies
+; APPLY_Z180_FOR_PLATFORM / CAPTURE_PLATFORM_Z180 once the platform id is known.
+SET_CONFIG_TBL_HL:
+	PUSH	DE			; originals clobbered only A/HL; keep that contract
+	LD	A, (HL)
 	LD	(PSG_DATA_PORT), A
-	LD	A, $A2
+	INC	HL
+	LD	A, (HL)
+	LD	(PSG_REG_PORT), A
+	INC	HL
+	LD	A, (HL)
 	LD	(PSG2_DATA_PORT), A
-	LD	A, $A3
+	INC	HL
+	LD	A, (HL)
 	LD	(PSG2_REG_PORT), A
-	; Do not force Z180_IO_BASE=$FF here: MSX-addressed cards on SCZ180/RCZ180
-	; still need DCNTL slow-I/O. Caller applies APPLY_Z180_FOR_PLATFORM /
-	; CAPTURE_PLATFORM_Z180 once the platform id is known.
-	LD	HL, HW_DESC_MSX
-	LD	(HW_CONFIG_DESC), HL
+	INC	HL
+	LD	E, (HL)
+	INC	HL
+	LD	D, (HL)
+	INC	HL
+	LD	(HW_CONFIG_DESC), DE
+	LD	A, (HL)
+	CP	$FF
+	JR	Z, SET_CONFIG_TBL_DONE
+	LD	(Z180_IO_BASE), A
+SET_CONFIG_TBL_DONE:
+	POP	DE
 	JP	SNAPSHOT_PLAY_PSG_PORTS
+
+SET_CONFIG_MSX:
+	LD	HL, SET_CONFIG_TBL_MSX
+	JR	SET_CONFIG_TBL_HL
 
 SET_CONFIG_RC:
-	LD	A, $D0
-	LD	(PSG_DATA_PORT), A
-	LD	A, $D8
-	LD	(PSG_REG_PORT), A
-	LD	A, $D0
-	LD	(PSG2_DATA_PORT), A
-	LD	A, $D8
-	LD	(PSG2_REG_PORT), A
-	LD	HL, HW_DESC_EB_RC
-	LD	(HW_CONFIG_DESC), HL
-	JP	SNAPSHOT_PLAY_PSG_PORTS
+	LD	HL, SET_CONFIG_TBL_RC
+	JR	SET_CONFIG_TBL_HL
 
 SET_CONFIG_EB_Z180:
-	LD	A, $60
-	LD	(PSG_DATA_PORT), A
-	LD	A, $68
-	LD	(PSG_REG_PORT), A
-	LD	A, $60
-	LD	(PSG2_DATA_PORT), A
-	LD	A, $68
-	LD	(PSG2_REG_PORT), A
-	LD	A, $C0
-	LD	(Z180_IO_BASE), A
-	LD	HL, HW_DESC_EB_Z180
-	LD	(HW_CONFIG_DESC), HL
-	JP	SNAPSHOT_PLAY_PSG_PORTS
+	LD	HL, SET_CONFIG_TBL_EB
+	JR	SET_CONFIG_TBL_HL
 
 SET_CONFIG_COLECO:
-	LD	A, $50
-	LD	(PSG_DATA_PORT), A
-	LD	A, $51
-	LD	(PSG_REG_PORT), A
-	LD	A, $50
-	LD	(PSG2_DATA_PORT), A
-	LD	A, $51
-	LD	(PSG2_REG_PORT), A
-	LD	HL, HW_DESC_COLECO
-	LD	(HW_CONFIG_DESC), HL
-	JP	SNAPSHOT_PLAY_PSG_PORTS
+	LD	HL, SET_CONFIG_TBL_COLECO
+	JR	SET_CONFIG_TBL_HL
+
+SET_CONFIG_TBL_MSX:
+	.DB	$A1, $A0, $A2, $A3
+	.DW	HW_DESC_MSX
+	.DB	$FF
+SET_CONFIG_TBL_RC:
+	.DB	$D0, $D8, $D0, $D8
+	.DW	HW_DESC_EB_RC
+	.DB	$FF
+SET_CONFIG_TBL_EB:
+	.DB	$60, $68, $60, $68
+	.DW	HW_DESC_EB_Z180
+	.DB	$C0
+SET_CONFIG_TBL_COLECO:
+	.DB	$50, $51, $50, $51
+	.DW	HW_DESC_COLECO
+	.DB	$FF
 
 ; True (A!=0) if port A lies in the Z180 internal I/O window
 ; [Z180_IO_BASE, Z180_IO_BASE+3Fh]. A=0 if no Z180 or port is safe.
@@ -4430,8 +4511,7 @@ SANITIZE_AY_PORTS:
 	RET	Z
 SANITIZE_AY_ABORT:
 	LD	DE, MSG_Z180_WARN
-	CALL	PRTSTR
-	CALL	CRLF
+	CALL	PRSTRL
 	; Park ports outside the Z180 window so exit mute cannot hit TCR/etc.
 	XOR	A
 	LD	(TSFLAG), A
@@ -4454,11 +4534,15 @@ LOAD_MUSIC_FILE:
 	LD	(FCB_WORK+12), A	; EX = extent 0
 	LD	(FCB_WORK+32), A	; CR = current record 0
 	; Open file
-	LD	DE, FCB_WORK
-	LD	C, $0F
-	CALL	BDOS
+	CALL	BDOS_FCB_OPEN
 	CP	$FF
 	JR	Z, LOAD_MF_NOT_FOUND
+	; 0-byte file: FCB record count (extent 0) is 0. Do not trust the first
+	; read — some BDOS flavours report success with stale DMA, which then
+	; fails later as the misleading "invalid tune structure".
+	LD	A, (FCB_WORK+15)	; RC = records in extent 0
+	OR	A
+	JR	Z, LOAD_MF_EMPTY
 	; Setup IX = write pointer
 	LD	IX, MUSIC_BUF
 #IFDEF MYM
@@ -4494,13 +4578,9 @@ LOAD_MF_BLOCK:
 
 LOAD_MF_EOF:
 	; Close file
-	LD	DE, FCB_WORK
-	LD	C, $10
-	CALL	BDOS
+	CALL	BDOS_FCB_CLOSE
 	; Restore default DMA before any further BDOS/console I/O (ZPM3/CP/M+).
-	LD	DE, $0080
-	LD	C, $1A
-	CALL	BDOS
+	CALL	BDOS_DMA_DEFAULT
 	; MUSIC_SIZE = IX - load_base (= blocks_read * 128)
 	PUSH	IX
 	POP	DE			; DE = current write pointer (next free block)
@@ -4522,7 +4602,7 @@ LOAD_MF_SIZE:
 	LD	A, H
 	OR	L
 	JR	NZ, LOAD_MF_OK
-	LD	A, ERR_FILE_READ
+	LD	A, ERR_FILE_EMPTY	; 0 records read (defensive; RC check catches it first)
 	RET
 LOAD_MF_OK:
 	XOR	A
@@ -4532,13 +4612,15 @@ LOAD_MF_NOT_FOUND:
 	LD	A, ERR_FILE_NOT_FOUND
 	RET
 
+LOAD_MF_EMPTY:
+	CALL	BDOS_FCB_CLOSE
+	CALL	BDOS_DMA_DEFAULT
+	LD	A, ERR_FILE_EMPTY
+	RET
+
 LOAD_MF_OVERSIZE:
-	LD	DE, FCB_WORK
-	LD	C, $10
-	CALL	BDOS
-	LD	DE, $0080
-	LD	C, $1A
-	CALL	BDOS
+	CALL	BDOS_FCB_CLOSE
+	CALL	BDOS_DMA_DEFAULT
 	LD	A, ERR_FILE_READ
 	RET
 
@@ -4755,6 +4837,39 @@ CRLF:
 	POP	AF
 	RET
 
+; Print the zero-terminated string at DE, then CRLF. Same clobbers as
+; PRTSTR + CRLF (both preserve AF).
+PRSTRL:
+	CALL	PRTSTR
+	JP	CRLF
+
+; DE = MSG_STATE_PLAYING, or MSG_STATE_PAUSED when PLAY_STATE = PLAY_PAUSED.
+; Clobbers A/DE only.
+GET_STATE_MSG:
+	LD	A, (PLAY_STATE)
+	CP	PLAY_PAUSED
+	LD	DE, MSG_STATE_PLAYING
+	RET	NZ
+	LD	DE, MSG_STATE_PAUSED
+	RET
+
+; BDOS tail-call helpers: end in JP BDOS so BDOS return values (A etc.)
+; pass straight through to the caller.
+BDOS_DMA_DEFAULT:
+	LD	DE, $0080
+	LD	C, $1A
+	JP	BDOS
+
+BDOS_FCB_OPEN:
+	LD	DE, FCB_WORK
+	LD	C, $0F
+	JP	BDOS
+
+BDOS_FCB_CLOSE:
+	LD	DE, FCB_WORK
+	LD	C, $10
+	JP	BDOS
+
 MSG_EXT_PT3:
 	.DB	".PT3", 0
 MSG_EXT_PT2:
@@ -4769,39 +4884,35 @@ MSG_BANNER:
 MSG_CFG_NAME:
 	.DB	"VTUNE   CFG"
 MSG_CREDITS:
-	.DB	"Copyright (C) 2026, Joao Miguel Duraes (fackie)", 13, 10, 13, 10
+	.DB	"Copyright (C) 2026, Joao Miguel Duraes (fackie), GNU GPL v3+", 13, 10
 	.DB	"Derivative work from:", 13, 10
-	.DB	"RomWBW tune.com Copyright (C) 2026, Wayne Warthen, GNU GPL v3", 13, 10
-	.DB	"PTxPlayer Copyright (C) 2004-2007, S.V.Bulba", 13, 10
+	.DB	"RomWBW tune.com (C) 2026, Wayne Warthen (GPL v3)", 13, 10
+	.DB	"PTxPlayer (C) 2004-2007, S.V.Bulba", 13, 10
 #IFDEF MYM
 	.DB	"MYMPlay by Marq/Lieves!Tuore"
 #ENDIF
 	.DB	0
 MSG_HELP_TEXT:
 	.DB	13, 10
-	.DB	"  -help     Show this help", 13, 10
-	.DB	"  -credits  Show copyright and attribution", 13, 10
-	.DB	"  -list     Playlist mode: play all PT2/PT3"
+	.DB	"  -help     this help", 13, 10
+	.DB	"  -credits  copyright/attribution", 13, 10
+	.DB	"  -list     play all PT2/PT3"
 #IFDEF MYM
 	.DB	"/MYM"
 #ENDIF
-	.DB	" on the current drive", 13, 10
-	.DB	"  -loop     Loop playback: playlist in -list mode, single track otherwise", 13, 10
-	.DB	"  -delay    Force delay-loop timing instead of the HBIOS hardware timer", 13, 10
-	.DB	"  -msx      Force MSX standard PSG ports ($A0/$A1)", 13, 10
-	.DB	"  -rc       Force RC2014 standard PSG ports ($D8/$D0)", 13, 10
-	.DB	"  -coleco   Force Coleco PSG ports ($50/$51)", 13, 10
-	.DB	"  -eb       Force Ed Brindley (EB) sound module ports ($68/$60)", 13, 10
-	.DB	"  -tsm      Force TurboSound dual-AVR module mode (0xFF/0xFE); auto if Hi-Z", 13, 10, 13, 10
-	.DB	"Playlist keys: Esc=quit, Space=pause, Enter=play (when paused), N/P=track,", 13, 10
-	.DB	"  WASD/arrows=nav, Delx3=delete, R=redraw, l/L=loop track/playlist", 0
+	.DB	" on current drive", 13, 10
+	.DB	"  -loop     loop playlist (-list) or track", 13, 10
+	.DB	"  -delay    delay-loop timing (no HBIOS timer)", 13, 10
+	.DB	"  -msx/-rc/-coleco/-eb  force PSG ports:", 13, 10
+	.DB	"            MSX $A0/$A1, RC2014 $D8/$D0, Coleco $50/$51, EB $68/$60", 13, 10
+	.DB	"  -tsm      TurboSound dual-AVR module (FF/FE)", 13, 10
+	.DB	"  -saa      SAA1099 card ($75/$74)", 13, 10, 13, 10
+	.DB	0
 MSG_Z180_WARN:
-	.DB	"Cannot use these AY ports on this Z180 machine.", 13, 10, 13, 10
-	.DB	"  $D0/$D8 (-rc) overlap the Z180 internal I/O window", 13, 10
-	.DB	"  (RomWBW Z180_IO_BASE, usually $C0 on SC126).", 13, 10, 13, 10
-	.DB	"Reconfigure the sound card, then retry:", 13, 10, 13, 10
-	.DB	"  Rev5:  EB addressing  $60/$68  (vtune -eb)", 13, 10
-	.DB	"  Rev6.1: MSX $A0/$A1 (vtune -msx) or Coleco $50/$51 (-coleco)", 13, 10, 13, 10
+	.DB	"Cannot use AY ports $D0/$D8 (-rc) on this Z180:", 13, 10
+	.DB	"they overlap the Z180 internal I/O window", 13, 10
+	.DB	"(Z180_IO_BASE, usually $C0 on SC126).", 13, 10, 13, 10
+	.DB	"Use -eb (Rev5 $60/$68) or -msx/-coleco (Rev6.1).", 13, 10
 	.DB	"Aborting.", 0
 ; Field prefixes, padded so values align at column 12 (see also ansiui.inc).
 MSG_INPUT:
@@ -4819,15 +4930,11 @@ MSG_HW_DUAL:
 MSG_HW_SEP:
 	.DB	" / ", 0
 MSG_HW_AVR_TAG:
-	.DB	" - TurboSound 0xFF/0xFE chip select in use", 0
-TSSTR_COLECO:
-	.DB	"Coleco AY ($50H/$51H)", 0
-TSSTR_RC:
-	.DB	"RC2014 standard ($D8H/$D0H)", 0
+	.DB	" - TurboSound FF/FE chip select in use", 0
+MSG_HW_SAA_TS:
+	.DB	" - TurboSound 3+3 on one SAA1099", 0
 TSSTR_UNKNOWN:
 	.DB	"Unknown AY port set", 0
-MSG_PLAYING:
-	.DB	"Playing... (Esc=quit)", 0
 MSG_STATE_PLAYING:
 	.DB	"State: Playing", 0
 MSG_STATE_PAUSED:
@@ -4838,8 +4945,19 @@ MSG_LOOP_TRACK:
 	.DB	"Loop mode: Track", 0
 MSG_LOOP_PLAYLIST:
 	.DB	"Loop mode: Playlist", 0
+MSG_OUT_AY:
+	.DB	"Output: AY/YM sound card", 0
+MSG_OUT_SAA:
+	.DB	"Output: SAA1099 sound card", 0
+MSG_OUT_NONE:
+	.DB	"Output: no alternate output available", 0
+; ANSI UI loop-status values alias the suffixes after "Loop mode: " (11 chars).
+; (EQUs must live here: TASM rejects forward references in equates.)
+MSG_LOOPSTAT_OFF	.EQU	MSG_LOOP_OFF + 11
+MSG_LOOPSTAT_TRK	.EQU	MSG_LOOP_TRACK + 11
+MSG_LOOPSTAT_PL	.EQU	MSG_LOOP_PLAYLIST + 11
 MSG_DEL_Q1:
-	.DB	"Are you sure you want to delete ", 0
+	.DB	"Delete ", 0
 MSG_DEL_Q2:
 	.DB	"? (Y/N)", 0
 MSG_DELING:
@@ -4853,9 +4971,41 @@ MSG_USAGE:
 #IFDEF MYM
 	.DB	"|.mym"
 #ENDIF
-	.DB	"]", 0
-MSG_USAGE_SWITCHES:
-	.DB	"Valid switches: -help -credits -list -loop -delay -msx -rc -coleco -eb -tsm", 0
+	.DB	"] [switches]", 0
+MSG_VALID_SW:
+	.DB	"Valid switches: ", 0
+SWITCH_TOKEN_TABLE:
+	.DW	MSG_SWITCH_LIST, MSG_SWITCH_HELP, MSG_SWITCH_CREDITS
+	.DW	MSG_SWITCH_LOOP, MSG_SWITCH_MSX, MSG_SWITCH_RC
+	.DW	MSG_SWITCH_COLECO, MSG_SWITCH_EB, MSG_SWITCH_DELAY
+	.DW	MSG_SWITCH_TSM, MSG_SWITCH_SAA
+	.DW	0
+
+; SCAN_CMDLINE_SWITCHES table: token ptr, target var ptr, value.
+SCAN_SW_TABLE:
+	.DW	MSG_SWITCH_LIST, RUN_MODE
+	.DB	RUNMODE_LIST
+	.DW	MSG_SWITCH_HELP, RUN_MODE
+	.DB	RUNMODE_HELP
+	.DW	MSG_SWITCH_CREDITS, RUN_MODE
+	.DB	RUNMODE_CREDITS
+	.DW	MSG_SWITCH_LOOP, LOOP_REQ
+	.DB	1			; applied once run mode is known
+	.DW	MSG_SWITCH_MSX, HW_DETECT_MODE
+	.DB	HW_MODE_MSX
+	.DW	MSG_SWITCH_RC, HW_DETECT_MODE
+	.DB	HW_MODE_RC
+	.DW	MSG_SWITCH_COLECO, HW_DETECT_MODE
+	.DB	HW_MODE_COLECO
+	.DW	MSG_SWITCH_EB, HW_DETECT_MODE
+	.DB	HW_MODE_EB
+	.DW	MSG_SWITCH_DELAY, DELAYMD
+	.DB	1
+	.DW	MSG_SWITCH_TSM, TS_TOPOLOGY
+	.DB	TS_TOPO_MODULE
+	.DW	MSG_SWITCH_SAA, SAAMD
+	.DB	1			; SAA1099 direct I/O backend
+	.DW	0
 MSG_SWITCH_LIST:
 	.DB	"-list", 0
 MSG_SWITCH_MSX:
@@ -4870,26 +5020,36 @@ MSG_SWITCH_DELAY:
 	.DB	"-delay", 0
 MSG_SWITCH_TSM:
 	.DB	"-tsm", 0
+MSG_SWITCH_SAA:
+	.DB	"-saa", 0
 MSG_SWITCH_HELP:
 	.DB	"-help", 0
 MSG_SWITCH_CREDITS:
 	.DB	"-credits", 0
 MSG_SWITCH_LOOP:
 	.DB	"-loop", 0
+MSG_ERR_PFX:
+	.DB	"Error: ", 0
 MSG_ERR_TOO_MANY:
-	.DB	"Error: multiple arguments are not supported.", 0
+	.DB	"too many arguments.", 0
 MSG_ERR_UNSUPPORTED:
-	.DB	"Error: unsupported extension (supported: .pt2, .pt3, .mym).", 0
+	.DB	"unsupported extension (want .pt2/.pt3"
+#IFDEF MYM
+	.DB	"/.mym"
+#ENDIF
+	.DB	").", 0
 MSG_ERR_INVALID_FILENAME:
-	.DB	"Error: invalid CP/M filename (use 8.3 format).", 0
+	.DB	"invalid filename (want 8.3).", 0
 MSG_ERR_FILE_NOT_FOUND:
-	.DB	"Error: file not found.", 0
+	.DB	"file not found.", 0
 MSG_ERR_FILE_READ:
-	.DB	"Error: unable to read input file.", 0
+	.DB	"unable to read input file.", 0
+MSG_ERR_EMPTY:
+	.DB	"empty file.", 0
 MSG_ERR_INVALID_DATA:
-	.DB	"Error: invalid tune structure for selected format.", 0
+	.DB	"invalid tune structure.", 0
 MSG_ERR_ENGINE_INIT:
-	.DB	"Error: engine initialization failed.", 0
+	.DB	"engine init failed.", 0
 MSG_ERR_UNKNOWN_SWITCH_PFX:
 	.DB	"Error: unknown switch [", 0
 MSG_ERR_UNKNOWN_SWITCH_SFX:
@@ -4897,7 +5057,7 @@ MSG_ERR_UNKNOWN_SWITCH_SFX:
 MSG_EXITING:
 	.DB	"Done...", 0
 HW_DESC_UNKNOWN:
-	.DB	"Unknown (using default)", 0
+	.DB	"Unknown (default)", 0
 HW_DESC_HBIOS:
 	.DB	"HBIOS-reported AY ports", 0
 HW_DESC_MSX:
@@ -4912,6 +5072,8 @@ MSG_TIMING_TIM:
 	.DB	"Timing: timer mode", 0
 HW_DESC_COLECO:
 	.DB	"Coleco ports ($50H/$51H)", 0
+HWSTR_SAA:
+	.DB	"SAA1099 sound card (direct I/O, $75H/$74H)", 0
 
 ;===============================================================================
 ; Initialized data (EMITTED into the .COM image; no .DS here).
@@ -4955,8 +5117,6 @@ PSG2_REG_PORT:
 	.DB	PSG2_REG_PORT_DEFAULT
 PSG2_DATA_PORT:
 	.DB	PSG2_DATA_PORT_DEFAULT
-PSG_TEMP_VAL:
-	.DB	0
 PSG_IO_DCSAV:
 	.DB	0
 Z180_IO_BASE:
@@ -4983,6 +5143,16 @@ WMOD:
 	.DB	0
 DELAYMD:
 	.DB	0
+SAAMD:
+	.DB	0			; 1 = SAA1099 direct I/O backend (-saa / O toggle)
+ALT_HW_DESC:
+	.DW	HWSTR_SAA		; 'other chip' description (O toggle; SAA in AY mode)
+OUT_AY_AV:
+	.DB	0			; SAA mode: 0 = an AY source was found at startup
+OUT_SAA_AV:
+	.DB	1			; 0 = SAA explicitly configured (-saa / CFG card 5)
+OUT_SAVED_TOPO:
+	.DB	$FF			; AY TS topology saved across an AY->SAA toggle
 FORCED_DLY_HWTIMER:
 	.DB	0
 HW_CONFIG_DESC:
@@ -5048,7 +5218,7 @@ TS_PORT2_RDAT:
 TS_DESC1:
 	.DW	HW_DESC_MSX
 TS_DESC2:
-	.DW	TSSTR_COLECO
+	.DW	HW_DESC_COLECO
 CTX_VPTR:
 	.DW	0
 CTX_PPTR:

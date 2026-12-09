@@ -51,13 +51,19 @@ UI_SETUP1:
 	LD	(UI_ACTIVE), A
 	RET
 
+; Z if the ANSI playlist UI is inactive (UI_ACTIVE = 0). A = UI_ACTIVE.
+; RET preserves flags, so callers branch on the result directly.
+UI_ACTIVE_TEST:
+	LD	A, (UI_ACTIVE)
+	OR	A
+	RET
+
 ;-------------------------------------------------------------------------------
 ; Frame: clear screen once, banner row 1 (cyan), key help row 2 (yellow)
 ;-------------------------------------------------------------------------------
 
 UI_ENSURE_INIT:
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	RET	Z
 	LD	A, (UI_INIT)
 	OR	A
@@ -107,11 +113,9 @@ UI_CALC_COLS3:
 ;-------------------------------------------------------------------------------
 
 UI_SHOW_PLAYLIST:
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	RET	Z
-	LD	A, (TRACK_COUNT)
-	OR	A
+	CALL	TRACK_COUNT_TEST
 	RET	Z
 	CALL	UI_ENSURE_INIT
 	CALL	UI_CALC_COLS
@@ -344,8 +348,7 @@ UI_DRAW_MARKER_ONLYX:
 ;-------------------------------------------------------------------------------
 
 UI_UPDATE_MARKER_DELTA:
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	RET	Z
 	LD	A, ' '
 	LD	(UI_MARK), A
@@ -364,11 +367,9 @@ UI_UPDATE_MARKER_DELTA:
 ;-------------------------------------------------------------------------------
 
 UI_CURSOR_ON_SELECTED:
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	RET	Z
-	LD	A, (TRACK_COUNT)
-	OR	A
+	CALL	TRACK_COUNT_TEST
 	RET	Z
 	PUSH	BC
 	PUSH	DE
@@ -399,8 +400,7 @@ UI_SHOW_FOOTER_P:
 
 ; "Looping Status: Off/Track/Playlist" on the row below State
 UI_SHOW_LOOP_STATUS:
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	RET	Z
 	CALL	UI_FOOTER_STATE_ROW
 	RET	C			; no room for State — skip loop too
@@ -408,11 +408,7 @@ UI_SHOW_LOOP_STATUS:
 	LD	A, (CFG_ROWS)
 	CP	B
 	RET	C
-	PUSH	BC
-	CALL	UI_CLR_ROW
-	POP	BC
-	LD	C, 1
-	CALL	TCFG_ANSI_AT
+	CALL	UI_CLR_ROW_HOME
 	LD	DE, MSG_LOOPSTAT
 	CALL	PRTSTR
 	LD	A, (LOOP_MODE)
@@ -458,16 +454,14 @@ UI_FOOTER_ROWS1:
 ;-------------------------------------------------------------------------------
 
 UI_STATUS_PLAYING:
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	RET	Z
 	CALL	UI_ENSURE_INIT
 	CALL	UI_DRAW_STATE_PLAYING
 	JP	UI_CURSOR_ON_SELECTED
 
 UI_STATUS_PAUSED:
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	RET	Z
 	CALL	UI_ENSURE_INIT
 	CALL	UI_DRAW_STATE_PAUSED
@@ -483,13 +477,7 @@ UI_DRAW_STATE_BODY:
 	CALL	UI_FOOTER_STATE_ROW
 	POP	AF
 	RET	C
-	PUSH	AF
-	PUSH	BC
-	CALL	UI_CLR_ROW
-	POP	BC
-	POP	AF
-	LD	C, 1
-	CALL	TCFG_ANSI_AT
+	CALL	UI_CLR_ROW_HOME
 	OR	A
 	CALL	NZ, TCFG_COL_PRM
 	CALL	Z, TCFG_COL_OK
@@ -515,8 +503,7 @@ UI_GOTO_VALUE_ROW:
 ;-------------------------------------------------------------------------------
 
 UI_TRACK_STATUS_UPDATE:
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	RET	Z
 	LD	B, UI_ROW_INFO
 	CALL	UI_GOTO_VALUE_ROW
@@ -544,13 +531,21 @@ UI_TSU_FTYPE:
 	CALL	PRINT_PLAYBACK_HW_VALUE
 	RET
 
+; Repaint just the hardware value (row 7) — O-key output-toggle feedback.
+UI_OUT_HW_ROW:
+	CALL	UI_ACTIVE_TEST
+	RET	Z
+	LD	B, UI_ROW_INFO2
+	CALL	UI_GOTO_VALUE_ROW
+	CALL	PRINT_PLAYBACK_HW_VALUE
+	JP	UI_CURSOR_ON_SELECTED
+
 ;-------------------------------------------------------------------------------
 ; Track status block (rows 4-7): input+type, metadata, hardware
 ;-------------------------------------------------------------------------------
 
 UI_TRACK_STATUS_BLOCK:
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	RET	Z
 	CALL	UI_ENSURE_INIT
 	LD	B, UI_ROW_INFO
@@ -590,8 +585,7 @@ UI_TSB_PLAYING:
 ;-------------------------------------------------------------------------------
 
 UI_FULL_REDRAW:
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	RET	Z
 	XOR	A
 	LD	(UI_INIT), A
@@ -599,7 +593,9 @@ UI_FULL_REDRAW:
 	JP	UI_TRACK_STATUS_BLOCK
 
 ;-------------------------------------------------------------------------------
-; Metadata: snapshot PT3 title/author from MUSIC_BUF ($1E/$42, 32 chars each).
+; Metadata: snapshot PT3 title/author from MUSIC_BUF. Compilation layout
+; (signature at +0): title at $1E, author at $42, 32 chars each. Classic
+; layout (signature at $1E): title = 30-byte name field at +0, author blank.
 ; Bytes outside 32..126 are sanitised to spaces so renderers can print raw.
 ; Non-PTx engines (MYM) have no header metadata: both fields are blanked.
 ;-------------------------------------------------------------------------------
@@ -621,6 +617,25 @@ META_BLANK321:
 	DJNZ	META_BLANK321
 	RET
 META_SNAP_PTX:
+	CALL	PTX_MATCH_VORTEX_MUSIC
+	OR	A
+	JR	Z, META_SNAP_COMP
+	CALL	PTX_MATCH_PROTRACKER_MUSIC
+	OR	A
+	JR	Z, META_SNAP_COMP
+	; Classic layout: plain 30-byte name at +0, signature at $1E. No
+	; reliable author field — blank "by:" rather than print garbage.
+	LD	HL, MUSIC_BUF
+	LD	DE, METATITLE
+	LD	B, 30
+	CALL	META_COPYN
+	LD	A, ' '
+	LD	(DE), A		; pad title to 32 chars
+	INC	DE
+	LD	(DE), A
+	LD	DE, METAARTIST
+	JP	META_BLANK32
+META_SNAP_COMP:
 	LD	HL, MUSIC_BUF + $1E
 	LD	DE, METATITLE
 	CALL	META_COPY32
@@ -628,7 +643,7 @@ META_SNAP_PTX:
 	LD	DE, METAARTIST
 META_COPY32:
 	LD	B, $20
-META_COPY321:
+META_COPYN:
 	LD	A, (HL)
 	CP	32
 	JR	C, META_COPYFIX
@@ -640,13 +655,12 @@ META_COPY322:
 	LD	(DE), A
 	INC	HL
 	INC	DE
-	DJNZ	META_COPY321
+	DJNZ	META_COPYN
 	RET
 
 ; Print metadata at rows 5/6 (UI mode).
 UI_PRINT_META:
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	RET	Z
 	LD	B, UI_ROW_META1
 	LD	C, 1
@@ -675,22 +689,12 @@ PRINT_SONG_META_PLAIN:
 	LD	DE, MSG_SONGNAME
 	CALL	PRTSTR
 	LD	HL, METATITLE
-	LD	B, $20
-PSM_PLAIN1:
-	LD	A, (HL)
-	INC	HL
-	CALL	PRTCHR
-	DJNZ	PSM_PLAIN1
+	CALL	UI_PRT_META32
 	CALL	CRLF
 	LD	DE, MSG_ARTIST
 	CALL	PRTSTR
 	LD	HL, METAARTIST
-	LD	B, $20
-PSM_PLAIN2:
-	LD	A, (HL)
-	INC	HL
-	CALL	PRTCHR
-	DJNZ	PSM_PLAIN2
+	CALL	UI_PRT_META32
 	JP	CRLF
 
 ;-------------------------------------------------------------------------------
@@ -698,12 +702,10 @@ PSM_PLAIN2:
 ;-------------------------------------------------------------------------------
 
 UI_EXIT_TO_PROMPT:
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	RET	Z
 	CALL	UI_CALC_COLS
-	LD	A, (TRACK_COUNT)
-	OR	A
+	CALL	TRACK_COUNT_TEST
 	JR	NZ, UI_EXIT_PROMPT1
 	LD	A, UI_ROW_PLLIST + 1
 	JR	UI_EXIT_PROMPT4
@@ -766,10 +768,8 @@ UI_CLEAR_PLAYLIST1:
 	LD	A, E
 	CP	C
 	JR	C, UI_CLEAR_PLAYLIST2
-	PUSH	BC
 	LD	B, C
 	CALL	UI_CLR_ROW
-	POP	BC
 	INC	C
 	JR	UI_CLEAR_PLAYLIST1
 UI_CLEAR_PLAYLIST2:
@@ -792,6 +792,13 @@ UI_CLR_ROW:
 	POP	BC
 	POP	AF
 	RET
+
+; Clear row B, then leave the cursor at row B, column 1 (UI_CLR_ROW
+; preserves BC, so B still holds the row).
+UI_CLR_ROW_HOME:
+	CALL	UI_CLR_ROW
+	LD	C, 1
+	JP	TCFG_ANSI_AT
 
 ;-------------------------------------------------------------------------------
 ; Low-level ANSI emitters (only called on UI-active paths)
@@ -995,8 +1002,7 @@ UI_PL_COL_OF2:
 
 ; Up one row; wraps top -> bottom (column clamped on a short last row).
 UI_NAV_UP:
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	JP	Z, UI_NAV_LINEAR_PREV
 	CALL	UI_CALC_COLS
 	LD	A, (TRACK_SELECTED)
@@ -1025,8 +1031,7 @@ UI_NAV_UP_RET:
 
 ; Down one row; wraps bottom -> same column in the top row.
 UI_NAV_DOWN:
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	JP	Z, UI_NAV_LINEAR_NEXT
 	CALL	UI_CALC_COLS
 	LD	A, (TRACK_SELECTED)
@@ -1043,8 +1048,7 @@ UI_NAV_DOWN_RET:
 
 ; Left one column; wraps to the last entry of the current row.
 UI_NAV_LEFT:
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	JP	Z, UI_NAV_LINEAR_PREV
 	LD	A, (TRACK_SELECTED)
 	CALL	UI_PL_COL_OF
@@ -1069,8 +1073,7 @@ UI_NAV_LEFT_DEC:
 
 ; Right one column; wraps to the first entry of the current row.
 UI_NAV_RIGHT:
-	LD	A, (UI_ACTIVE)
-	OR	A
+	CALL	UI_ACTIVE_TEST
 	JP	Z, UI_NAV_LINEAR_NEXT
 	LD	A, (TRACK_SELECTED)
 	CALL	UI_PL_COL_OF
@@ -1327,15 +1330,9 @@ UI_ESC_NAV_DONE:
 ;-------------------------------------------------------------------------------
 
 MSG_PLKEYS:
-	.DB	"Keys: Esc=quit, Space=pause, Enter=play, N/P=track, WASD=nav, (R)edraw, (l/L)oop trk/plist", 0
+	.DB	"Keys: Esc quit, Spc pause, Enter play, N/P track, WASD/arrows nav, Delx3 del, R redraw, l/L loop, O AY/SAA", 0
 MSG_LOOPSTAT:
 	.DB	"Looping Status: ", 0
-MSG_LOOPSTAT_OFF:
-	.DB	"Off", 0
-MSG_LOOPSTAT_TRK:
-	.DB	"Track", 0
-MSG_LOOPSTAT_PL:
-	.DB	"Playlist", 0
 MSG_SONGNAME:
 	.DB	"Song name:  ", 0
 MSG_ARTIST:

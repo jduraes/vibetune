@@ -59,6 +59,10 @@ APPLY_ENGINE_QDLY_ADJ:
 	JR	NZ, APPLY_QDLY_SUB
 	LD	DE, 125
 #ENDIF
+	LD	A, (SAAMD)		; SAA XLATE is ~1 ms/frame heavier than AY OUT;
+	OR	A			; widen offset (185->370) so the frame stays 20 ms
+	JR	Z, APPLY_QDLY_SUB
+	LD	DE, 310		; SAA XLATE ~1 ms/frame heavier; 93 BPM on rl2wof (Zed Mini)
 APPLY_QDLY_SUB:
 	OR	A
 	SBC	HL, DE
@@ -87,6 +91,11 @@ APPLY_QDLY_CHK_DUAL:
 	; 856->90, 1084->97; bracket 94 => trim 856+(94-90)*(228/7) ~ 986.
 	LD	HL, (QDLY)
 	LD	DE, 986
+	LD	A, (SAAMD)		; SAA TS-dual: two XLATEs per frame run long;
+	OR	A			; at trim 986 -> 88 BPM, slope ~32.6 units/BPM
+	JR	Z, APPLY_QDLY_TS_SUB
+	LD	DE, 1149		; -> +163 for 93 BPM (Zed Mini, rl2wofts)
+APPLY_QDLY_TS_SUB:
 	OR	A
 	SBC	HL, DE
 	JR	NC, APPLY_QDLY_TS_TRIM_OK
@@ -98,9 +107,14 @@ APPLY_QDLY_TS_TRIM_OK:
 	JR	APPLY_QDLY_STORE
 
 ; SC126 forced -delay (single-chip PTx): scale QDLY up (~114->94 BPM).
+; Z180 platforms only — this trim was tuned on SC126 hardware; on plain-Z80
+; machines (e.g. RC2014 Zed Mini) it wrongly stretches every frame ~21%.
 APPLY_QDLY_SC126_SCALE:
 	LD	A, (FORCED_DLY_HWTIMER)
 	OR	A
+	JR	Z, APPLY_QDLY_STORE
+	LD	A, (Z180_IO_BASE)	; $FF = not a Z180 platform
+	CP	$FF
 	JR	Z, APPLY_QDLY_STORE
 	LD	(QDLY), HL
 	CALL	SC126_DLY_SCALE

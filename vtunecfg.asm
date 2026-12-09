@@ -12,8 +12,10 @@
 ;   byte 3: rows (0 -> default 24)
 ;   byte 4: cols (0 -> default 80)
 ;   byte 5: TS topology (0=auto, 1=dual-card, 2=single-card dual-AVR module)
-;   byte 6: primary AY card (0=auto, 1=MSX, 2=RC, 3=EB, 4=Coleco)
-;   byte 7: second AY card for dual-card (0=none, 1..4 as above)
+;   byte 6: primary AY card (0=auto, 1=MSX, 2=RC, 3=EB, 4=Coleco, 5=SAA1099)
+;   byte 7: second card (dual-card topology) or O-toggle alternate (other
+;           topologies): 0=none, 1..4 = TS second AY card (dual only),
+;           5=SAA1099 = O-toggle alternate only — never a TurboSound second AY
 ;
 ; vtune.com: CFG is the default; CLI (-msx/-rc/-eb/-coleco/-tsm) overrides.
 ;
@@ -23,8 +25,13 @@
 ;        VTUNECFG verify          write+read+compare roundtrip check
 ;===============================================================================
 
+#IFDEF VT_IN_ROMWBW
+#include "../../ver.inc"
+#include "../Tune/cpm.inc"
+#ELSE
 #include "../RomWBW/Source/ver.inc"
 #include "../RomWBW/Source/Apps/Tune/cpm.inc"
+#ENDIF
 #include "vtver.inc"
 
 #DEFINE CFG_MAGIC $A5
@@ -52,6 +59,7 @@
 #DEFINE AY_CARD_RC     2
 #DEFINE AY_CARD_EB     3
 #DEFINE AY_CARD_COLECO 4
+#DEFINE AY_CARD_SAA    5
 
 #DEFINE TCFG_ORG_ROW 5
 #DEFINE TCFG_ORG_COL 5
@@ -212,6 +220,7 @@ START_INT_STATUS:
 	LD	A, (CFG_TSTOPO)
 	CP	TS_TOPO_DUALCARD
 	CALL	Z, TCFG_ASK_CARD2
+	CALL	NZ, TCFG_ASK_OUTALT
 	CALL	TCFG_ASK_TERM
 	CALL	TCFG_ASK_ANSI
 
@@ -322,13 +331,13 @@ CFG_LOAD_COLS_OK:
 CFG_LOAD_TS_OK:
 	LD	(CFG_TSTOPO), A
 	LD	A, (DMA_BUFFER+6)
-	CP	5
+	CP	6			; 5 = SAA1099 valid for primary only
 	JR	C, CFG_LOAD_C1_OK
 	XOR	A
 CFG_LOAD_C1_OK:
 	LD	(CFG_CARD1), A
 	LD	A, (DMA_BUFFER+7)
-	CP	5
+	CP	6			; 5 = SAA1099: O-toggle alternate only (never a TS 2nd AY)
 	JR	C, CFG_LOAD_C2_OK
 	XOR	A
 CFG_LOAD_C2_OK:
@@ -456,10 +465,19 @@ TCFG_PRINT_SUMMARY:
 	CALL	CRLF
 	LD	A, (CFG_TSTOPO)
 	CP	TS_TOPO_DUALCARD
-	JR	NZ, TCFG_SUMMARY_TERM
+	JR	NZ, TCFG_SUMMARY_OUTALT
 	LD	DE, MSG_CFGCARD2
 	CALL	PRTSTR
 	LD	A, (CFG_CARD2)
+	CALL	PRINT_CARD_NAME
+	CALL	CRLF
+	JR	TCFG_SUMMARY_TERM
+TCFG_SUMMARY_OUTALT:
+	LD	A, (CFG_CARD2)
+	CP	AY_CARD_SAA
+	JR	NZ, TCFG_SUMMARY_TERM
+	LD	DE, MSG_CFGOUTALT
+	CALL	PRTSTR
 	CALL	PRINT_CARD_NAME
 	CALL	CRLF
 TCFG_SUMMARY_TERM:
@@ -626,6 +644,8 @@ TCFG_ASK_CARD1_0:
 	JR	Z, TCFG_ASK_C1_EB
 	CP	'C'
 	JR	Z, TCFG_ASK_C1_COLECO
+	CP	'S'
+	JR	Z, TCFG_ASK_C1_SAA
 	JR	TCFG_ASK_CARD1_0
 TCFG_ASK_CARD1_KEEP:
 	CALL	CRLF
@@ -650,9 +670,14 @@ TCFG_ASK_C1_COLECO:
 	LD	A, AY_CARD_COLECO
 	LD	(CFG_CARD1), A
 	RET
+TCFG_ASK_C1_SAA:
+	LD	A, AY_CARD_SAA
+	LD	(CFG_CARD1), A
+	RET
 
 ;-------------------------------------------------------------------------------
-; Second AY card (dual-card topology only). Must be a concrete port set.
+; Second card (dual-card topology only). AY cards give a TS second chip;
+; SAA1099 is accepted as the O-toggle alternate output (never a TS 2nd AY).
 ;-------------------------------------------------------------------------------
 TCFG_ASK_CARD2:
 TCFG_ASK_CARD2_0:
@@ -690,6 +715,8 @@ TCFG_ASK_CARD2_PR:
 	JR	Z, TCFG_ASK_C2_EB
 	CP	'C'
 	JR	Z, TCFG_ASK_C2_COLECO
+	CP	'S'
+	JR	Z, TCFG_ASK_C2_SAA
 	JR	TCFG_ASK_CARD2_0
 TCFG_ASK_CARD2_KEEP:
 	CALL	CRLF
@@ -717,12 +744,72 @@ TCFG_ASK_C2_EB:
 	JR	TCFG_ASK_C2_STORE
 TCFG_ASK_C2_COLECO:
 	LD	A, AY_CARD_COLECO
+	JR	TCFG_ASK_C2_STORE
+TCFG_ASK_C2_SAA:
+	LD	A, AY_CARD_SAA
 TCFG_ASK_C2_STORE:
 	LD	B, A
 	LD	A, (CFG_CARD1)
 	CP	B
 	LD	A, B
 	JR	Z, TCFG_ASK_CARD2_SAME
+	LD	(CFG_CARD2), A
+	RET
+
+;-------------------------------------------------------------------------------
+; O-key alternate output (non-dual-card topologies only). SAA1099 or none;
+; orthogonal to TurboSound topology — never forces a dual-card second AY.
+;-------------------------------------------------------------------------------
+TCFG_ASK_OUTALT:
+	LD	A, (CFG_CARD2)
+	OR	A
+	JR	Z, TCFG_ASK_OUTALT0
+	CP	AY_CARD_SAA
+	JR	Z, TCFG_ASK_OUTALT0
+	XOR	A
+	LD	(CFG_CARD2), A		; stale non-SAA value (was dual-card 2nd AY)
+TCFG_ASK_OUTALT0:
+	CALL	TCFG_COL_PRM
+	LD	DE, MSG_OUTALTMENU
+	CALL	PRTSTR
+	CALL	CRLF
+	LD	DE, MSG_CARDPROMPT
+	CALL	PRTSTR
+	LD	A, (CFG_CARD2)
+	CP	AY_CARD_SAA
+	JR	Z, TCFG_ASK_OUTALT_SAA
+	LD	DE, MSG_CARD_NONE
+	CALL	PRTSTR
+	JR	TCFG_ASK_OUTALT_PR
+TCFG_ASK_OUTALT_SAA:
+	LD	DE, MSG_CARD_SAA
+	CALL	PRTSTR
+TCFG_ASK_OUTALT_PR:
+	LD	DE, MSG_PROMPTEND
+	CALL	PRTSTR
+	CALL	TCFG_COL_RST
+	CALL	TCFG_GETCH
+	CP	13
+	JR	Z, TCFG_ASK_OUTALT_KEEP
+	PUSH	AF
+	CALL	PRTCHR
+	CALL	CRLF
+	POP	AF
+	CALL	TO_UPPER
+	CP	'S'
+	JR	Z, TCFG_ASK_OUTALT_SET
+	CP	'N'
+	JR	Z, TCFG_ASK_OUTALT_NONE
+	JR	TCFG_ASK_OUTALT0
+TCFG_ASK_OUTALT_KEEP:
+	CALL	CRLF
+	RET
+TCFG_ASK_OUTALT_SET:
+	LD	A, AY_CARD_SAA
+	LD	(CFG_CARD2), A
+	RET
+TCFG_ASK_OUTALT_NONE:
+	XOR	A
 	LD	(CFG_CARD2), A
 	RET
 
@@ -735,6 +822,8 @@ PRINT_CARD_NAME:
 	JR	Z, PRINT_CARD_EB
 	CP	AY_CARD_COLECO
 	JR	Z, PRINT_CARD_COLECO
+	CP	AY_CARD_SAA
+	JR	Z, PRINT_CARD_SAA
 	LD	DE, MSG_CARD_AUTO
 	JP	PRTSTR
 PRINT_CARD_MSX:
@@ -748,6 +837,9 @@ PRINT_CARD_EB:
 	JP	PRTSTR
 PRINT_CARD_COLECO:
 	LD	DE, MSG_CARD_COLECO
+	JP	PRTSTR
+PRINT_CARD_SAA:
+	LD	DE, MSG_CARD_SAA
 	JP	PRTSTR
 
 ;-------------------------------------------------------------------------------
@@ -787,8 +879,6 @@ TCFG_ASK_TS_KEEP:
 TCFG_ASK_TS_AUTO:
 	XOR	A
 	LD	(CFG_TSTOPO), A
-	XOR	A
-	LD	(CFG_CARD2), A
 	RET
 TCFG_ASK_TS_DUAL:
 	LD	A, TS_TOPO_DUALCARD
@@ -797,8 +887,6 @@ TCFG_ASK_TS_DUAL:
 TCFG_ASK_TS_MOD:
 	LD	A, TS_TOPO_MODULE
 	LD	(CFG_TSTOPO), A
-	XOR	A
-	LD	(CFG_CARD2), A
 	RET
 
 PRINT_TS_NAME:
@@ -1914,12 +2002,17 @@ MSG_CFGCARD1:
 	.DB	"  Primary AY: ", 0
 MSG_CFGCARD2:
 	.DB	"  Second AY:  ", 0
+MSG_CFGOUTALT:
+	.DB	"  O alternate:", 0
+MSG_OUTALTMENU:
+	.DB	"O-key alternate output (O toggles to it mid-song)? S=SAA1099 ($75/$74), N=none", 0
 MSG_CFGTS:
 	.DB	"  TurboSound: ", 0
 MSG_CARD1MENU:
-	.DB	"Primary sound card? A=auto-detect, M=MSX ($A0/$A1), R=RC2014 ($D8/$D0), E=EB ($68/$60), C=Coleco ($50/$51)", 0
+	.DB	"Primary sound card? A=auto-detect, M=MSX ($A0/$A1), R=RC2014 ($D8/$D0),", 13, 10
+	.DB	" E=EB ($68/$60), C=Coleco ($50/$51), S=SAA1099 ($75/$74)", 0
 MSG_CARD2MENU:
-	.DB	"Second sound card (dual)? M=MSX, R=RC2014, E=EB, C=Coleco (must differ from primary)", 0
+	.DB	"Second sound card (dual)? M=MSX, R=RC2014, E=EB, C=Coleco, S=SAA1099 (O toggle only; must differ from primary)", 0
 MSG_CARDPROMPT:
 	.DB	"Choice [Enter keeps ", 0
 MSG_CARD_AUTO:
@@ -1934,6 +2027,8 @@ MSG_CARD_EB:
 	.DB	"EB ($68H/$60H)", 0
 MSG_CARD_COLECO:
 	.DB	"Coleco ($50H/$51H)", 0
+MSG_CARD_SAA:
+	.DB	"SAA1099 ($75H/$74H)", 0
 MSG_CARD_SAME:
 	.DB	"Second card must differ from primary.", 0
 MSG_TSMENU:
