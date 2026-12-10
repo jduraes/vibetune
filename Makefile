@@ -13,7 +13,8 @@ endif
 
 include $(TOOLS)/Makefile.inc
 
-DEPS := vibetune.asm vtver.inc timing.inc pt3bulba.inc pt3shim.inc ansiui.inc
+DEPS := vibetune.asm vtver.inc timing.inc pt3bulba.inc pt3shim.inc ansiui.inc \
+	tsmodule.inc saa1099.inc mymeng.inc
 
 vtune.com: $(DEPS)
 	$(TASM) -dWBW $(VTFLAGS) vibetune.asm vtune.com vtune.lst

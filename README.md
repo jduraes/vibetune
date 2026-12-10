@@ -130,7 +130,50 @@ make                uz80as via RomWBW Tools/Makefile.inc
 ```
 
 Keep sources dual-assembler clean (`#IF`/`#ENDIF`, explicit `(IX+0)`).
-Outputs copy to `../RomWBW/Binary/Apps/`.
+
+The build needs a RomWBW checkout for its tools (`Tools/tasm32`) and
+includes. Two layouts are detected automatically:
+
+- **Sibling** — `RomWBW/` and `VibeTune/` side by side. Includes and tools
+  come from `../RomWBW`; outputs copy to `../RomWBW/Binary/Apps/`.
+- **Inside RomWBW** — this repo at `RomWBW/Source/Apps/VibeTune`. The build
+  sees `../../../Tools/tasm32`, passes `-dVT_IN_ROMWBW` (includes resolve to
+  RomWBW's `Source/ver.inc`, `Apps/Tune/cpm.inc`, `HBIOS/hbios.inc`) and
+  copies to `RomWBW/Binary/Apps/`.
+
+### Building inside the RomWBW tree
+
+VibeTune is a standalone project, not part of RomWBW. Hosting it in a local
+RomWBW checkout is optional and lets RomWBW's Apps build compile it. Clone
+straight into the Apps directory:
+
+```
+cd RomWBW/Source/Apps
+git clone https://github.com/jduraes/vibetune.git VibeTune
+```
+
+Or keep a sibling clone and link it in (one working copy for both layouts):
+
+```
+cd RomWBW\Source\Apps
+mklink /J VibeTune ..\..\..\VibeTune        (Windows junction)
+ln -s ../../../VibeTune VibeTune            (Linux / macOS)
+```
+
+`Build.cmd` / `make` inside `Source/Apps/VibeTune` now builds against the
+host RomWBW. To have RomWBW's own Apps build (and so a full RomWBW build)
+compile VibeTune too, add it to the three Apps lists in your local copy:
+
+| File | Add |
+|------|-----|
+| `Source/Apps/Build.cmd` | `call :build VibeTune \|\| exit /b` |
+| `Source/Apps/Clean.cmd` | `call :clean VibeTune \|\| exit /b` |
+| `Source/Apps/Makefile`  | `VibeTune` in `SUBDIRS` |
+
+Also add `Source/Apps/VibeTune/` to RomWBW's `.gitignore` (or
+`.git/info/exclude`) so RomWBW does not track the nested repo. These are
+local edits only; a fresh RomWBW clone needs the clone/link and the three
+lines again.
 
 Key sources: `vibetune.asm`, `ansiui.inc`, `pt3bulba.inc` / `pt3shim.inc`,
 `timing.inc`, `tsmodule.inc`, `saa1099.inc`, `mymeng.inc` (optional),
