@@ -1,6 +1,6 @@
 # VibeTune
 
-[18-Oct-2026]
+[10-Dec-2026]
 
 RomWBW CP/M music player for real Z80-family hardware. `vtune.com` plays PT2
 and PT3 on AY-3-8910 / YM2149 cards and on the SAA1099, with an ANSI playlist
@@ -8,7 +8,7 @@ UI and TurboSound (two cards, a dual-AVR module, or one SAA1099). Default
 builds omit MYM; `Build.cmd MYM` adds it. `vtunecfg.com` writes `VTUNE.CFG`
 (display, sound card, TurboSound topology).
 
-Current release: **v0.1.40** (branch `saa1099`).
+Current release: **v0.1.43**.
 
 ## Features
 
@@ -41,8 +41,9 @@ Auto-detect uses the HBIOS platform ID and port probing. CLI / CFG override:
 | `-saa`    | SAA1099                      | `$75 / $74`      |
 
 The SAA1099 is write-only and cannot be probed, so it is never auto-detected —
-select it with `-saa` or as primary card 5 in `vtunecfg` (not valid as the
-second card of a dual-card pair). The card is expected jumpered at `$74/$75`:
+select it with `-saa` or as primary card 5 in `vtunecfg` (as a second card it
+is only the `O` toggle alternate, never a TurboSound chip). The card is
+expected jumpered at `$74/$75`:
 the Sam Coupé-style `$FF/$FE` default is unusable on Z180 machines, where
 `$C0–$FF` is the CPU's internal I/O window (`$FF` = ICR, `$FE` = OMCR —
 writing there hangs the machine).
@@ -114,7 +115,7 @@ paused; loads it if you have been browsing), `N`/`P` next/previous,
 `l`/`L` loop track/playlist, `DEL` ×3 delete the selected file.
 
 ```
-VTUNECFG                      interactive setup (term, colour, size, AY, TS)
+VTUNECFG                      interactive setup (term, colour, size, cards, TS)
 VTUNECFG plain|vt100|ansi     one-shot terminal type (0|1|2 also accepted)
 VTUNECFG show                 print current settings
 VTUNECFG verify               write/read/compare CFG round-trip
